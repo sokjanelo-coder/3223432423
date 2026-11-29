@@ -1,0 +1,16 @@
+{
+  "name": "secudex",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "build": "node --check server.js && node --check timeline.js && find src -name '*.js' -exec node --check {} +",
+    "start": "node server.js",
+    "test": "node --test timeline.test.mjs",
+    "lint": "node --check server.js && node --check timeline.js && find src -name '*.js' -exec node --check {} +"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
