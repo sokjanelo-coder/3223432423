@@ -51,6 +51,8 @@ export function createStageRunner({
   riskRig,
   polarRelayRig,
   logoBalanceRig,
+  logoPreludeRig = null,
+  setPreludeBoost = null,
   roboMenuRig,
   sfx,
   voicePlayer,
@@ -121,30 +123,25 @@ export function createStageRunner({
     tiltRad: 0,
     activeWeightsCount: 0,
   };
+  // Кадр заставки «Разрыв измерения» (заполняется getLogoPreludeState без аллокаций)
   const _preludeState = {
-    progress: 0,
-    assembleProgress: 0,
-    wordmarkReveal: 0,
-    shimmerSweep: -1,
-    haloPulse: 0,
-    ringReveal: 0,
-    darkAlpha: 1,
-    sceneObjectsVisible: false,
-    shouldTriggerAudio: false,
-    audioStartSec: 1.6,
-    camX: 0,
-    camY: 3.52,
-    camZ: 5.77,
-    lookX: 0,
-    lookY: 3.60,
-    lookZ: 0.42,
-    fov: 45,
-    warpBoost: 0,
-    lettersAlpha: 0,
-    lettersBuild: 0,
-    lettersRow: 0,
-    backdropDissolve: 0,
+    progress: 0, darkAlpha: 1, sceneObjectsVisible: true, shouldTriggerAudio: false, audioStartSec: 16,
+    camX: 0, camY: 50, camZ: 150, lookX: 0, lookY: 0, lookZ: 0, upX: 0, upY: 1, upZ: 0, fov: 50, warpBoost: 0,
+    camSide: 1, camLocalX: 0, camLocalY: 0, comets: null,
+    contour: 0, cutTop: 0, cutBottom: 0, cutLeft: 0, cutRight: 0, breathe: 0, open: 0, curl: 0, rim: 1,
+    logoAlpha: 0, letterGlow: 0, flash: 0, bloomBoost: 0, fogScale: 1, portalVisible: true,
   };
+
+  function applyPreludeCamera() {
+    camera.up.set(_preludeState.upX, _preludeState.upY, _preludeState.upZ);
+    camera.position.set(_preludeState.camX, _preludeState.camY, _preludeState.camZ);
+    controls.target.set(_preludeState.lookX, _preludeState.lookY, _preludeState.lookZ);
+    camera.lookAt(controls.target);
+    if (Math.abs(camera.fov - _preludeState.fov) > 0.005) {
+      camera.fov = _preludeState.fov;
+      camera.updateProjectionMatrix();
+    }
+  }
 
   let preludeAudioTriggered = false;
   let lastFlipSfxPage = -1;
@@ -240,7 +237,12 @@ export function createStageRunner({
   function resetVisualsForStage(targetStage) {
     finalLogoScreen.classList.remove('visible');
     irisOverlay.style.opacity = '0';
-    setMainRigVisibility(targetStage !== STAGES.LOGO_PRELUDE);
+    // В заставке-портале куб, тоннель, сетка и сферы видны сквозь вырез, поэтому сцена включена всегда
+    setMainRigVisibility(true);
+    if (targetStage !== STAGES.LOGO_PRELUDE) {
+      logoPreludeRig?.hide();
+      setPreludeBoost?.(0);
+    }
 
     polarRelayRig.polarBeamGroup.visible = false;
     polarRelayRig.polarForwardGroup.visible = false;
@@ -337,11 +339,10 @@ export function createStageRunner({
       contractRig.setPagePair(0);
       contractRig.contractPivot.position.set(0, 0.1, 0.15);
       getLogoPreludeState(0, isMobile, STAGE_DURATIONS.logo_prelude, _preludeState);
-      camera.position.set(_preludeState.camX, _preludeState.camY, _preludeState.camZ);
-      controls.target.set(_preludeState.lookX, _preludeState.lookY, _preludeState.lookZ);
-      camera.lookAt(controls.target);
       camera.fov = _preludeState.fov;
       camera.updateProjectionMatrix();
+      applyPreludeCamera();
+      logoPreludeRig?.update(_preludeState, 0, camera.aspect, camera);
       irisOverlay.style.opacity = _preludeState.darkAlpha.toFixed(3);
       aiRig.flagshipSphere.updateProjection('idle', 'STANDBY // GLOBAL AI');
       aiRig.agentSpheres.forEach((a, i) => a.updateProjection('idle', `АГЕНТ-0${i + 1} // ГОТОВ`));
@@ -496,9 +497,8 @@ export function createStageRunner({
 
     if (state.stage === STAGES.LOGO_PRELUDE) {
       getLogoPreludeState(state.stageTimer, isMobile, STAGE_DURATIONS.logo_prelude, _preludeState);
-      if (_preludeState.sceneObjectsVisible && !state.preludeSceneVisible) {
-        setMainRigVisibility(true);
-      }
+      logoPreludeRig?.update(_preludeState, t, camera.aspect, camera);
+      setPreludeBoost?.(_preludeState.bloomBoost || 0);
       if (_preludeState.shouldTriggerAudio && !preludeAudioTriggered) {
         preludeAudioTriggered = true;
         voicePlayer.playLogoPreludeAudio?.();
@@ -580,16 +580,12 @@ export function createStageRunner({
     if (state.stage === STAGES.LOGO_PRELUDE) {
       controls.enabled = false;
       irisOverlay.style.opacity = _preludeState.darkAlpha.toFixed(3);
-      camera.up.set(0, 1, 0);
-      camera.position.set(_preludeState.camX, _preludeState.camY, _preludeState.camZ);
-      controls.target.set(_preludeState.lookX, _preludeState.lookY, _preludeState.lookZ);
-      camera.lookAt(controls.target);
-      if (Math.abs(camera.fov - _preludeState.fov) > 0.005) {
-        camera.fov = _preludeState.fov;
-        camera.updateProjectionMatrix();
-      }
+      applyPreludeCamera();
       if (state.stageTimer >= STAGE_DURATIONS.logo_prelude) {
         irisOverlay.style.opacity = '0';
+        logoPreludeRig?.hide();
+        setPreludeBoost?.(0);
+        camera.up.set(0, 1, 0);
         enterStage(STAGES.INTRO, 'intro', { fromPrelude: true });
       }
     } else if (state.stage === STAGES.INTRO) {

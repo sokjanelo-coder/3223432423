@@ -726,7 +726,7 @@ export function createRoboMenuRig({
   function update(dt, t) {
     const hudAllowed = shouldShowHudOverlays(state.hasPlayedStartupIntro, state.stage, state.stageTimer);
     const hideInPolar = (
-      (state.stage === STAGES.LOGO_PRELUDE && !state.preludeSceneVisible) ||
+      state.stage === STAGES.LOGO_PRELUDE ||
       state.stage === STAGES.BEAM_ASCENT || state.stage === STAGES.WINDOW_FOCUS ||
       state.stage === STAGES.WINDOW_RUSH || state.stage === STAGES.COLLAPSE ||
       state.stage === STAGES.LOGO_REVEAL

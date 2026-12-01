@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   STAGES,
   STAGE_DURATIONS,
+  INTRO_TIME_SCALE,
   CONTRACT_PAGES,
   CAMERA_LIMITS,
   LOGO_PRELUDE_AUDIO_URL,
@@ -14,6 +15,7 @@ import {
   shouldPlayStartupIntro,
   shouldShowHudOverlays,
   getLogoPreludeState,
+  getLogoPreludeLayout,
   getContractDropState,
   getBriefProjectionState,
   getPolarAscentCameraState,
@@ -117,87 +119,135 @@ test('HUD stays hidden until initial startup intro completes', () => {
   assert.equal(shouldShowHudOverlays(false, STAGES.CONTRACT_DROP, 0.5, 6.2), true);
 });
 
-test('getLogoPreludeState forms 3D SECUDEX logo, plays 3s root audio in finale, and seamlessly joins INTRO flyaround', () => {
+test('getLogoPreludeState: dimension rift — stars cut top/bottom, scanners cut sides, flight to platform, turn, logo burns gold-white, joins INTRO', () => {
   assert.equal(LOGO_PRELUDE_AUDIO_URL, '/audio.mp3');
   const dur = STAGE_DURATIONS.logo_prelude;
-  assert.ok(dur >= 4.0);
+  assert.equal(dur, 19.0);
+  const L = getLogoPreludeLayout(false);
+  const st = (t, mob = false) => getLogoPreludeState(t, mob, dur, {});
+  const camAt = (s) => [s.camX, s.camY, s.camZ];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const angleTo = (s, p) => {
+    const f = [s.lookX - s.camX, s.lookY - s.camY, s.lookZ - s.camZ];
+    const d = [p.x - s.camX, p.y - s.camY, p.z - s.camZ];
+    const dot = f[0] * d[0] + f[1] * d[1] + f[2] * d[2];
+    return Math.acos(Math.min(1, dot / Math.hypot(...f) / Math.hypot(...d))) * 180 / Math.PI;
+  };
 
-  const start = getLogoPreludeState(0.05, false, dur);
-  assert.ok(start.assembleProgress < 0.05);
-  assert.equal(start.wordmarkReveal, 0);
-  assert.equal(start.sceneObjectsVisible, false, 'cube and AI spheres stay hidden during early 3D logo formation for peak FPS');
-  assert.equal(start.shouldTriggerAudio, false);
+  // Портал далеко и выше платформы; его ось проходит через платформу
+  assert.ok(L.center.y > 20 && Math.hypot(L.center.x, L.center.z) > 60, 'portal stands far away and high');
 
-  // Ровно за 3 секунды до конца преданимации запускается audio.mp3 из корня репозитория
-  const beforeAudio = getLogoPreludeState(dur - 3.05, false, dur);
-  const atAudio = getLogoPreludeState(dur - 2.95, false, dur);
-  assert.equal(beforeAudio.shouldTriggerAudio, false);
-  assert.equal(atAudio.shouldTriggerAudio, true);
-  assert.equal(Number((dur - atAudio.audioStartSec).toFixed(2)), 3.0);
+  // Старт: вуаль, камера стоит в измерении и смотрит сквозь будущий портал на платформу
+  const start = st(0.05);
+  assert.ok(start.darkAlpha > 0.5);
+  assert.ok(start.camSide > L.hoverDist, 'camera starts far in the dimension');
+  assert.ok(angleTo(start, L.center) < 15, 'portal is in frame, ahead and higher');
+  assert.equal(start.open, 0);
+  assert.equal(start.logoAlpha, 0);
+  assert.equal(start.flash, 0);
+  assert.equal(start.upY, 1, 'no roll');
 
-  // Щит собран фронтально, буквы скрыты за ним
-  const front = getLogoPreludeState(dur * 0.135, false, dur);
-  assert.equal(front.assembleProgress, 1);
-  assert.ok(Math.abs(front.camX) < 1e-6, 'camera stays frontal while the shield forms');
-  assert.equal(front.lettersAlpha, 0);
-  assert.equal(front.lettersBuild, 0);
+  // Камера статична, пока звёзды режут верх и низ
+  for (let t = 0; t <= 4.3; t += 0.1) assert.ok(dist(camAt(st(t)), camAt(start)) < 1e-9, `camera static at ${t.toFixed(1)}s`);
+  const s1 = st(2.0);
+  assert.ok(s1.comets[0].alpha > 0.5 && s1.cutTop > 0 && s1.cutTop < 1, 'star 1 cuts the top line');
+  assert.equal(s1.cutBottom, 0);
+  assert.equal(st(2.9).cutTop, 1);
+  assert.ok(st(3.9).cutBottom > 0, 'star 2 cuts the bottom line');
+  assert.equal(st(4.3).cutLeft, 0, 'sides still uncut');
 
-  // Камера ушла вбок: буквы видны, но ещё плоские
-  const side = getLogoPreludeState(dur * 0.25, false, dur);
-  assert.ok(side.camX > 3, 'camera moves to the side of the shield');
-  assert.equal(side.lettersAlpha, 1);
-  assert.ok(side.lettersBuild < 0.01);
-  assert.equal(side.lettersRow, 0);
+  // Плавный подъезд к разрезам, затем замирание перед недорезанным проходом
+  const hover = st(7.25);
+  assert.ok(Math.abs(hover.camSide - L.hoverDist) < 0.05);
+  assert.equal(hover.cutLeft, 0);
+  assert.equal(hover.open, 0);
 
-  // За каждый оборот достраивается один шаг объёма, значения только растут
-  let prevBuild = 0;
-  let prevRow = 0;
-  for (let i = 0; i <= 200; i++) {
-    const s = getLogoPreludeState((dur * i) / 200, false, dur);
-    assert.ok(s.lettersBuild >= prevBuild - 1e-9);
-    assert.ok(s.lettersRow >= prevRow - 1e-9);
-    assert.ok(s.lettersRow === 0 || s.lettersBuild === 5, 'letters line up only after the volume is complete');
-    prevBuild = s.lettersBuild;
-    prevRow = s.lettersRow;
+  // Сканеры из-за камеры режут боковые линии
+  assert.ok(st(7.42).comets[2].h > hover.camSide, 'scanner starts behind the camera');
+  const scan = st(7.7);
+  assert.ok(scan.comets[2].alpha > 0.5 && scan.comets[3].alpha > 0.5);
+  assert.equal(st(8.05).cutLeft, 1);
+  assert.equal(st(8.05).cutRight, 1);
+
+  // Прорыв раскрывается, края загибаются; камера всё ещё стоит
+  const opened = st(9.15);
+  assert.ok(opened.open > 0.99 && opened.curl > 0.6);
+  assert.ok(Math.abs(opened.camSide - L.hoverDist) < 0.05);
+
+  // Пролёт сквозь портал: сторона меняется, взгляд держит платформу
+  const through = st(11.8);
+  assert.ok(through.camSide < 0, 'camera has flown through the rift');
+  assert.ok(angleTo(through, { x: 0, y: 2, z: 0 }) < 10, 'platform ahead during the flight');
+
+  // Остановка у платформы и смотрит на неё
+  const stop = st(14.6);
+  assert.ok(dist(camAt(stop), [0, 3.5, 0]) < 30, 'camera stopped near the platform');
+  assert.ok(angleTo(stop, { x: 0, y: 2, z: 0 }) < 8);
+  assert.equal(stop.logoAlpha, 0);
+
+  // Разворот назад: в прорыве висит логотип, буквы раскаляются
+  const logo = st(17.0);
+  assert.ok(angleTo(logo, L.center) < 2, 'after the turn the camera faces the rift');
+  assert.ok(logo.logoAlpha > 0.99);
+  assert.equal(logo.upY, 1);
+  let prevGlow = 0;
+  for (let t = 16.7; t <= 18.15; t += 0.05) {
+    const g = st(t).letterGlow;
+    assert.ok(g >= prevGlow - 1e-12, 'letters heat up monotonically');
+    prevGlow = g;
+  }
+  assert.ok(prevGlow > 0.99);
+
+  // Ослепление: плавно, в самом конце резко; пик белого и растворение логотипа под ним
+  assert.equal(st(17.85).flash, 0);
+  assert.ok(st(18.1).flash < 0.2, 'smooth build-up');
+  assert.equal(st(18.4).flash, 1);
+  assert.ok(st(18.45).logoAlpha < 0.01, 'logo dissolves in the light');
+  const late = st(18.8);
+  assert.ok(late.flash > 0 && late.flash < 0.6);
+  assert.equal(late.portalVisible, false);
+  assert.equal(late.fogScale, 1, 'scene fog restored for the flyaround');
+
+  // Аудио за 3 с до конца
+  assert.equal(st(dur - 3.05).shouldTriggerAudio, false);
+  assert.equal(st(dur - 2.95).shouldTriggerAudio, true);
+
+  // Конец заставки — ровно стартовая поза облёта INTRO
+  const end = st(dur);
+  assert.equal(end.flash, 0);
+  assert.ok(Math.abs(end.camX - Math.sin(1.25) * 14.4) < 1e-6);
+  assert.ok(Math.abs(end.camY - 13.4) < 1e-6);
+  assert.ok(Math.abs(end.camZ - Math.cos(1.25) * 14.4) < 1e-6);
+  assert.ok(Math.abs(end.lookY - 3.45) < 1e-6);
+  assert.ok(Math.abs(end.lookZ - (-0.2)) < 1e-6);
+  assert.ok(Math.abs(end.upY - 1) < 1e-9);
+  assert.equal(end.fov, 48);
+  const endMob = st(dur, true);
+  assert.ok(Math.abs(endMob.camX - Math.sin(1.25) * 16.8) < 1e-6);
+
+  // Без рывков: за кадр 1/60 с камера не прыгает вне вспышки; под белым пиком смена позы скрыта.
+  // Предел — собственная стартовая скорость (замедленного) облёта INTRO
+  const spin = 2.55 * INTRO_TIME_SCALE;
+  for (const mob of [false, true]) {
+    const introStep = Math.hypot((0.75 * Math.PI * 3.2 / spin) * (mob ? 16.8 : 14.4), 4.8 / spin, 2.8 / spin) / 60 * 1.05;
+    let prev = st(0, mob);
+    for (let i = 1; i <= dur * 60; i++) {
+      const s = st(i / 60, mob);
+      const jump = dist(camAt(s), camAt(prev));
+      if (s.flash < 0.95 && prev.flash < 0.95) assert.ok(jump < introStep, `camera jump ${jump.toFixed(3)} at ${(i / 60).toFixed(3)}s`);
+      prev = s;
+    }
   }
 
-  // К концу оборотов буквы объёмные, стоят в ряд, камера снова фронтально; фон ещё цел, сцена скрыта
-  const built = getLogoPreludeState(dur * 0.81, false, dur);
-  assert.equal(built.lettersBuild, 5);
-  assert.equal(built.lettersRow, 1);
-  assert.equal(built.wordmarkReveal, 1);
-  assert.ok(Math.abs(built.camX) < 1e-6);
-  assert.equal(built.backdropDissolve, 0);
-  assert.equal(built.sceneObjectsVisible, false);
-  assert.equal(built.darkAlpha, 0, 'no black cut: the backdrop dissolves straight into the scene');
+  // 3D-логотип над кубом в заставке стоит как в облёте (сцена видна через прорыв без скачка на стыке)
+  const bal = getContractBalanceState(STAGES.LOGO_PRELUDE, 0, 0, 0, 3.0);
+  assert.equal(bal.mode, 'logo');
+  assert.equal(bal.logoScale, 1);
+});
 
-  // Фон растворяется, за ним уже стоит сцена
-  const dissolving = getLogoPreludeState(dur * 0.885, false, dur);
-  assert.ok(dissolving.backdropDissolve > 0.1 && dissolving.backdropDissolve < 1);
-  assert.equal(dissolving.sceneObjectsVisible, true);
-  assert.equal(dissolving.darkAlpha, 0);
-
-  const endPc = getLogoPreludeState(dur, false, dur);
-  assert.equal(endPc.backdropDissolve, 1);
-  assert.equal(endPc.sceneObjectsVisible, true, 'cube and spheres become visible right as camera flies out into orbit');
-  assert.ok(Math.abs(endPc.camX - Math.sin(1.25) * 14.4) < 1e-6);
-  assert.ok(Math.abs(endPc.camY - 13.4) < 1e-6);
-  assert.ok(Math.abs(endPc.camZ - Math.cos(1.25) * 14.4) < 1e-6);
-  assert.ok(Math.abs(endPc.lookY - 3.45) < 1e-6);
-  assert.ok(Math.abs(endPc.lookZ - (-0.2)) < 1e-6);
-  assert.equal(endPc.fov, 48);
-
-  const preludeBalanceStart = getContractBalanceState(STAGES.LOGO_PRELUDE, 0, 0, 0, 0.1);
-  const preludeBalanceDone = getContractBalanceState(STAGES.LOGO_PRELUDE, 0, 0, 0, dur * 0.81);
-  assert.equal(preludeBalanceStart.mode, 'prelude_assemble');
-  assert.ok(preludeBalanceStart.logoAssemble < 0.05);
-  assert.equal(preludeBalanceDone.logoAssemble, 1);
-  assert.equal(preludeBalanceDone.wordmarkReveal, 1);
-  assert.equal(preludeBalanceDone.lettersBuild, 5);
-  assert.equal(preludeBalanceDone.backdropDissolve, 0);
-  const preludeBalanceEnd = getContractBalanceState(STAGES.LOGO_PRELUDE, 0, 0, 0, dur);
-  assert.equal(preludeBalanceEnd.backdropDissolve, 1);
-  assert.ok(Math.abs(preludeBalanceEnd.logoScale - 1) < 1e-9, 'logo scale joins the INTRO value without a jump');
+test('INTRO flyaround is slowed down by INTRO_TIME_SCALE', () => {
+  assert.equal(INTRO_TIME_SCALE, 1.2);
+  assert.ok(Math.abs(STAGE_DURATIONS.intro - 6.2 * INTRO_TIME_SCALE) < 1e-9);
 });
 
 test('getContractDropState beams focal particle at cube center then smoothly unfolds contract', () => {

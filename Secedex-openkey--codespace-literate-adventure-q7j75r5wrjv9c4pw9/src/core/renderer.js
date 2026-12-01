@@ -161,7 +161,7 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
   let composer = null;
   let bloomPass = null;
   let cinemaOpticsPass = null;
-  const opticsState = { focus: 16.5, aperture: 0, bloomStrength: 0.14, chromaAmount: 0, anamorphicAmount: 0 };
+  const opticsState = { focus: 16.5, aperture: 0, bloomStrength: 0.14, chromaAmount: 0, anamorphicAmount: 0, preludeBoost: 0 };
   const sceneStats = { calls: 0, triangles: 0, dpr: activeDpr, tierLabel: perfModeLabel };
   const bloomScale = deviceProfile?.bloomResolutionScale ?? 0.35;
 
@@ -241,6 +241,11 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
     return false;
   }
 
+  /** Усиление bloom/оптики на время заставки (0..1), без новых проходов композера. */
+  function setPreludeBoost(v) {
+    opticsState.preludeBoost = Number.isFinite(v) ? v : 0;
+  }
+
   function updatePostProcessing(stage, warpActive, elapsedSec) {
     if (!composer || !useComposer) return;
     const camDist = camera.position.distanceTo(controls.target);
@@ -300,6 +305,7 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
     sceneStats,
     lights: { hemiLight, keyLight, rimLight, bottomLight, flagshipLight, scanLight },
     updatePostProcessing,
+    setPreludeBoost,
     renderFrame,
     stepDownPerformance,
   };

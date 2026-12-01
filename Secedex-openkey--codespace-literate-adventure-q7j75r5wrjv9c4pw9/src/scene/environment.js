@@ -576,10 +576,10 @@ const LOGO_SCAN_GLSL = `
   uniform float uRevealMode;
   uniform float uScanTime;
   float logoScanBand(float coord, float front, float p) {
-    float active = step(0.001, p) * step(p, 0.999);
+    float bandOn = step(0.001, p) * step(p, 0.999);
     float d = (coord - front) / 0.032;
     float dw = (coord - front) / 0.16;
-    return active * (exp(-d * d) + exp(-dw * dw) * 0.28);
+    return bandOn * (exp(-d * d) + exp(-dw * dw) * 0.28);
   }
   float logoScanLevel(vec2 p, out float beam) {
     beam = 0.0;
@@ -948,200 +948,6 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   wordmarkGroup.position.set(0.38, 0.0, 0.0);
   logoGroup.add(wordmarkGroup);
 
-  // Буквы заставки: 7 плиток, стоящих в глубину за щитом. Сначала плоские (только лицевой глиф),
-  // затем за каждый оборот камеры достраивается один шаг объёма (uBuild 0..5):
-  // 1 — рёбра (линия), 2 — правая стенка, 3 — верхняя, 4 — левая и нижняя, 5 — обе крышки.
-  const letterCount = glyphs.length;
-  const letterStepWorld = (stepX / wmCanvas.width) * wordmarkW;
-  const letterBoxW = 0.25;
-  const letterBoxH = 0.34;
-  const letterBoxD = 0.13;
-  const lettersGroup = new THREE.Group();
-  lettersGroup.visible = false;
-  logoGroup.add(lettersGroup);
-
-  const letterBoxGeo = (() => {
-    const hw = letterBoxW / 2;
-    const hh = letterBoxH / 2;
-    const d = letterBoxD;
-    const pos = [], nor = [], steps = [], grows = [];
-    const quad = (verts, n, step) => {
-      for (const k of [0, 1, 2, 0, 2, 3]) {
-        const v = verts[k];
-        pos.push(v[0], v[1], v[2]);
-        nor.push(n[0], n[1], n[2]);
-        steps.push(step);
-        grows.push(v[3]);
-      }
-    };
-    // Четвёртое число вершины — доля «дорисовки» грани: стенки растут от лица вглубь, крышки — снизу вверх
-    quad([[hw, -hh, 0, 0], [hw, -hh, -d, 1], [hw, hh, -d, 1], [hw, hh, 0, 0]], [1, 0, 0], 2);
-    quad([[-hw, hh, 0, 0], [hw, hh, 0, 0], [hw, hh, -d, 1], [-hw, hh, -d, 1]], [0, 1, 0], 3);
-    quad([[-hw, -hh, 0, 0], [-hw, hh, 0, 0], [-hw, hh, -d, 1], [-hw, -hh, -d, 1]], [-1, 0, 0], 4);
-    quad([[-hw, -hh, 0, 0], [-hw, -hh, -d, 1], [hw, -hh, -d, 1], [hw, -hh, 0, 0]], [0, -1, 0], 4);
-    quad([[-hw, -hh, -d, 0], [hw, -hh, -d, 0], [hw, hh, -d, 1], [-hw, hh, -d, 1]], [0, 0, -1], 5);
-    quad([[-hw, -hh, 0, 0], [hw, -hh, 0, 0], [hw, hh, 0, 1], [-hw, hh, 0, 1]], [0, 0, 1], 5);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    geo.setAttribute('aStep', new THREE.Float32BufferAttribute(steps, 1));
-    geo.setAttribute('aGrow', new THREE.Float32BufferAttribute(grows, 1));
-    geo.computeBoundingSphere();
-    return geo;
-  })();
-
-  const letterBoxMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uBuild: { value: 0 },
-      uOpacity: { value: 0 },
-    },
-    vertexShader: `
-      attribute float aStep;
-      attribute float aGrow;
-      varying float vStep;
-      varying float vGrow;
-      varying vec3 vN;
-      void main() {
-        vStep = aStep;
-        vGrow = aGrow;
-        vN = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uBuild;
-      uniform float uOpacity;
-      varying float vStep;
-      varying float vGrow;
-      varying vec3 vN;
-      void main() {
-        if (uOpacity <= 0.003) discard;
-        float local = uBuild - (vStep - 1.0);
-        if (local <= 0.0 || vGrow > local) discard;
-        float shade = 0.42 + 0.58 * abs(dot(normalize(vN), normalize(vec3(0.35, 0.55, 0.75))));
-        vec3 col = mix(vec3(0.02, 0.05, 0.16), vec3(0.06, 0.20, 0.50), shade);
-        // Неоновая кромка на фронте «дорисовки» грани
-        float drawing = step(local, 0.999);
-        col += vec3(0.30, 0.85, 1.0) * smoothstep(0.10, 0.0, local - vGrow) * drawing;
-        gl_FragColor = vec4(col, uOpacity);
-      }
-    `,
-    transparent: true,
-    side: THREE.DoubleSide,
-    fog: false,
-    toneMapped: false,
-  });
-
-  const letterEdgeGeo = (() => {
-    const boxGeo = new THREE.BoxGeometry(letterBoxW, letterBoxH, letterBoxD);
-    boxGeo.translate(0, 0, -letterBoxD / 2);
-    const edges = new THREE.EdgesGeometry(boxGeo);
-    boxGeo.dispose();
-    return edges;
-  })();
-  const letterEdgeMat = new THREE.LineBasicMaterial({
-    color: 0x67e8f9, transparent: true, opacity: 0, depthWrite: false, fog: false, toneMapped: false,
-  });
-  const letterGlyphMat = new THREE.MeshBasicMaterial({
-    map: wordmarkTex, transparent: true, opacity: 0, depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide,
-  });
-
-  const letterRigs = [];
-  for (let i = 0; i < letterCount; i++) {
-    const glyphGeo = new THREE.PlaneGeometry(letterStepWorld, wordmarkH);
-    const u0 = (startGlyphX + i * stepX - stepX * 0.5) / wmCanvas.width;
-    const u1 = (startGlyphX + i * stepX + stepX * 0.5) / wmCanvas.width;
-    const uvAttr = glyphGeo.getAttribute('uv');
-    for (let k = 0; k < uvAttr.count; k++) {
-      uvAttr.setX(k, uvAttr.getX(k) > 0.5 ? u1 : u0);
-    }
-    uvAttr.needsUpdate = true;
-
-    const group = new THREE.Group();
-    const boxMesh = new THREE.Mesh(letterBoxGeo, letterBoxMat);
-    const edgeMesh = new THREE.LineSegments(letterEdgeGeo, letterEdgeMat);
-    const glyphMesh = new THREE.Mesh(glyphGeo, letterGlyphMat);
-    glyphMesh.position.z = 0.004;
-    boxMesh.renderOrder = 901;
-    edgeMesh.renderOrder = 902;
-    glyphMesh.renderOrder = 903;
-    group.add(boxMesh, edgeMesh, glyphMesh);
-    lettersGroup.add(group);
-    letterRigs.push({
-      group,
-      edgeMesh,
-      stackZ: -0.40 - i * 0.30,
-      rowX: 0.38 + (i - (letterCount - 1) / 2) * letterStepWorld,
-    });
-  }
-  // В стопке буквы развёрнуты к боковой камере, на последнем повороте встают лицом вперёд
-  const LETTER_STACK_YAW = 0.95;
-
-  // Неоновый сине-чёрный фон заставки: рисуется поверх сцены, но под логотипом, и растворяется по шуму,
-  // открывая стоящие за ним куб, сферы и платформы.
-  const backdropMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uDissolve: { value: 0 },
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uDissolve;
-      varying vec3 vDir;
-      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-          f.y
-        );
-      }
-      void main() {
-        vec3 d = normalize(vDir);
-        vec2 q = d.xy * 3.0 + d.z * vec2(1.7, -1.3);
-        float n = vnoise(q * 2.2) * 0.65 + vnoise(q * 5.1 + 7.3) * 0.35;
-        float edge = uDissolve * 1.3 - 0.15;
-        float a = smoothstep(edge - 0.07, edge + 0.07, n);
-        if (a < 0.004) discard;
-
-        // Дисперсия: одна и та же световая полоса со сдвигом фазы по каналам
-        float phase = d.y * 6.0 + n * 3.0 + uTime * 0.35;
-        vec3 col = vec3(0.004, 0.010, 0.035);
-        col += vec3(
-          smoothstep(0.55, 1.0, sin(phase + 0.35)) * 0.16,
-          smoothstep(0.55, 1.0, sin(phase)) * 0.30,
-          smoothstep(0.55, 1.0, sin(phase - 0.35)) * 0.55
-        );
-        col += vec3(0.010, 0.060, 0.140) * (1.0 - abs(d.y));
-        // Светящаяся кромка на границе растворения
-        float rim = (1.0 - smoothstep(0.0, 0.14, n - edge)) * step(0.001, uDissolve);
-        col += vec3(0.25, 0.80, 1.0) * rim * 0.9;
-        gl_FragColor = vec4(col, a);
-      }
-    `,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-    side: THREE.BackSide,
-    fog: false,
-    toneMapped: false,
-  });
-  const backdropMesh = new THREE.Mesh(new THREE.SphereGeometry(40, 24, 16), backdropMat);
-  backdropMesh.renderOrder = 900;
-  backdropMesh.frustumCulled = false;
-  backdropMesh.visible = false;
-  rigRoot.add(backdropMesh);
-
   const preludeRingMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -1183,20 +989,6 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   rightWingPlate.visible = false;
 
   logoGroup.add(seamBlade, leftWingPlate, rightWingPlate);
-
-  // Пока виден фон заставки, детали логотипа рисуются после него (фон идёт без теста глубины поверх сцены)
-  const logoOverBackdropMeshes = [
-    shieldTopMesh, shieldMidMesh, shieldBotMesh, preludeRingMesh, seamBlade,
-    leftWingPlate, rightWingPlate, wordmarkDepthMesh, wordmarkFrontMesh,
-  ];
-  let logoOverBackdrop = false;
-  function setLogoOverBackdrop(on) {
-    if (logoOverBackdrop === on) return;
-    logoOverBackdrop = on;
-    for (let i = 0; i < logoOverBackdropMeshes.length; i++) {
-      logoOverBackdropMeshes[i].renderOrder = on ? 901 : 0;
-    }
-  }
 
   // 2. Прецизионные ювелирные кибер-весы баланса договора (ПОСТАВЩИК vs КЛИЕНТ) — батч-геометрия
   const scalesGroup = new THREE.Group();
@@ -1612,37 +1404,6 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
     const haloPulse = balanceState.haloPulse || 0;
     const invA = 1 - assemble;
 
-    // Заставка: буквы-плитки за щитом и растворяющийся неоновый фон
-    const lettersMode = balanceState.mode === 'prelude_assemble';
-    const backdropDissolve = lettersMode ? (balanceState.backdropDissolve || 0) : 1;
-    backdropMesh.visible = lettersMode && backdropDissolve < 0.999;
-    setLogoOverBackdrop(backdropMesh.visible);
-    if (backdropMesh.visible) {
-      backdropMat.uniforms.uTime.value = t;
-      backdropMat.uniforms.uDissolve.value = backdropDissolve;
-    }
-
-    lettersGroup.visible = lettersMode;
-    if (lettersMode) {
-      const lAlpha = Math.min(1, lScale * 1.1) * (balanceState.lettersAlpha || 0);
-      const build = balanceState.lettersBuild || 0;
-      const row = balanceState.lettersRow || 0;
-      // Плитки растворяются вместе с фоном: к началу облёта остаётся обычная плоская надпись
-      letterBoxMat.uniforms.uBuild.value = build;
-      letterBoxMat.uniforms.uOpacity.value = lAlpha * (1 - backdropDissolve);
-      letterEdgeMat.opacity = lAlpha * Math.min(1, build * 4) * 0.9 * (1 - backdropDissolve);
-      letterGlyphMat.opacity = lAlpha;
-      const edgeDepth = Math.max(0.001, Math.min(1, build));
-      for (let i = 0; i < letterRigs.length; i++) {
-        const rig = letterRigs[i];
-        const rRaw = Math.min(1, Math.max(0, row * 1.6 - i * 0.1));
-        const r = rRaw * rRaw * (3 - 2 * rRaw);
-        rig.group.position.set(rig.rowX * r, Math.sin(r * Math.PI) * 0.22, rig.stackZ * (1 - r));
-        rig.group.rotation.y = LETTER_STACK_YAW * (1 - r);
-        rig.edgeMesh.scale.z = edgeDepth;
-      }
-    }
-
     logoGroup.visible = balanceState.logoScale > 0.015;
     if (logoGroup.visible) {
       const floatY = invA > 0.01 ? 0 : Math.sin(t * 1.9) * 0.024 * (1 - split);
@@ -1682,8 +1443,7 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
       shieldMat.emissiveIntensity = 0.40 + haloPulse * 1.35 + split * 0.55;
 
       // Шильд SECUDEX: плавное квантовое проявление слева направо + периодический деликатный блик в сцене
-      // В заставке надпись показывают буквы-плитки; плоский шильд включается со стадии облёта
-      wordmarkGroup.visible = !lettersMode && wmReveal > 0.005;
+      wordmarkGroup.visible = wmReveal > 0.005;
       if (wordmarkGroup.visible) {
         wordmarkGroup.position.set(0.38 + split * 0.76 - (1 - wmReveal) * 0.22, 0, 0);
         wordmarkGroup.rotation.y = -split * 0.42;

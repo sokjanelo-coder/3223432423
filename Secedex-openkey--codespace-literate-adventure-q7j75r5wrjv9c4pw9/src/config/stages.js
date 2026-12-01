@@ -16,9 +16,12 @@ export const STAGES = {
   LOGO_REVEAL: 'logo_reveal',
 };
 
+// Стартовый облёт INTRO замедлен: все его фазы (2.55 / 3.55 / 3.85 / 5.30 / 6.2 с) растянуты в INTRO_TIME_SCALE раз
+export const INTRO_TIME_SCALE = 1.2;
+
 export const STAGE_DURATIONS = {
-  logo_prelude: 9.2,
-  intro: 6.2,
+  logo_prelude: 19.0,
+  intro: Number((6.2 * INTRO_TIME_SCALE).toFixed(3)),
   contract_drop: 3.1,
   contract_brief: 3.4,
   transfer: 3.4,

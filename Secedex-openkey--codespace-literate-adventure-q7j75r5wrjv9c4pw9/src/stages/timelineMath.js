@@ -1,4 +1,4 @@
-import { STAGES, STAGE_DURATIONS, RULER_STEP_DEFINITIONS } from '../config/stages.js';
+import { STAGES, STAGE_DURATIONS, RULER_STEP_DEFINITIONS, INTRO_TIME_SCALE } from '../config/stages.js';
 import { CONTRACT_PAGES } from '../config/contractData.js';
 import { CUBE_HALF, CAMERA_LIMITS } from '../config/constants.js';
 
@@ -30,7 +30,7 @@ export function getNextUserAction(stage) {
 export function getStageHintText(stage, pageIndex = 0, totalPages = CONTRACT_PAGES.length) {
   switch (stage) {
     case STAGES.LOGO_PRELUDE:
-      return 'Сканер SECUDEX: 4 прохода луча обнаруживают эмблему перед запуском контура';
+      return 'Разрыв измерения: звёзды и сканеры вскрывают портал к платформе SECUDEX';
     case STAGES.INTRO:
       return 'Нажмите «ЗАПУСТИТЬ АНАЛИЗ» для подачи договора поставки ИИ';
     case STAGES.CONTRACT_DROP:
@@ -87,7 +87,7 @@ export function shouldShowHudOverlays(hasPlayedStartupIntro, stage, stageTimer, 
 
 /**
  * Разрешает фоновый пошаговый прогрев оставшихся скрытых стадий только вне активного стартового пролёта:
- * ни во время 3D-преданимации логотипа (LOGO_PRELUDE), ни во время 6.2-секундного спирального облёта (INTRO)
+ * ни во время 3D-преданимации логотипа (LOGO_PRELUDE), ни во время спирального облёта INTRO (6.2 с × INTRO_TIME_SCALE)
  * фоновые задачи не должны блокировать драйвер D3D11 и рвать кадры движения камеры.
  */
 export function shouldRunBackgroundWarmup({
@@ -104,43 +104,57 @@ export function shouldRunBackgroundWarmup({
   return true;
 }
 
-// Заставка «Сканер SECUDEX»: 4 прохода луча по очереди (слева, сверху, справа, снизу),
-// каждый проход проявляет следующий слой логотипа: контур → голограмма → цвет → литой металл.
-export const LOGO_PRELUDE_SCAN_SWEEPS = 4;
-// Опорная длительность раскадровки (с). При другой длительности стадии все тайминги масштабируются пропорционально.
-export const LOGO_PRELUDE_BASE_DURATION = 9.2;
+// Заставка «Разрыв измерения SECUDEX» (19 с). Камера стоит в голубо-фиолетовом космосе другого измерения.
+// Вдали и выше виден контур портала: звезда слева направо режет верхнюю линию, вторая снизу — нижнюю,
+// камера плавно подъезжает и замирает, из-за камеры два сканера режут боковые линии, прорыв раскрывается
+// (края аккуратно загибаются внутрь), сквозь него вдали видна платформа SECUDEX. Камера пролетает портал,
+// останавливается у платформы, плавно разворачивается: в прорыве висит логотип, буквы раскаляются,
+// золото-белое ослепление, под белым пиком — стык с облётом INTRO. При другой длительности тайминги масштабируются.
+export const LOGO_PRELUDE_BASE_DURATION = 19.0;
 export const LOGO_PRELUDE_TIMING = Object.freeze({
-  veilDur: 0.5,       // стартовая чёрная вуаль уходит
-  bootStart: 0.35,    // включается рамка сканера и излучатели по 4 сторонам
-  bootDur: 0.6,
-  sweepStart: 1.0,    // первый проход луча
-  sweepStep: 1.15,    // шаг между началами проходов
-  sweepDur: 1.0,      // длительность одного прохода
-  lockDur: 0.6,       // «захват цели» после полного проявления
-  sceneDelay: 0.4,    // сцена включается под ещё целым фоном
-  dissolveDelay: 0.55,
-  dissolveDur: 1.4,
-  pullDelay: 0.8,     // старт пролёта камеры в стартовую точку облёта
+  veilDur: 1.0,          // стартовая чёрная вуаль уходит
+  star1Start: 1.2,       // звезда 1: слева направо, режет верхнюю линию
+  star1Dur: 1.6,
+  star2Start: 3.0,       // звезда 2: снизу, режет нижнюю линию
+  star2Dur: 1.4,
+  approachStart: 4.4,    // кинематографичный подъезд камеры к разрезам
+  approachDur: 2.8,
+  scanStart: 7.4,        // два сканера из-за камеры режут боковые линии
+  scanDur: 0.6,
+  openStart: 8.0,        // прорыв раскрывается от центра, остаются рваные края
+  openDur: 1.2,
+  curlStart: 8.2,        // края прорыва загибаются внутрь
+  curlDur: 1.4,
+  flightStart: 9.2,      // пролёт сквозь портал к платформе (чуть быстрее подъезда)
+  flightDur: 5.0,
+  turnStart: 14.8,       // плавный разворот назад к порталу
+  turnDur: 1.8,
+  zoomStart: 14.9,       // мягкий «телевик» на логотип
+  zoomDur: 2.0,
+  logoInStart: 15.8,
+  logoInDur: 1.0,
+  glowStart: 16.7,       // буквы раскаляются
+  glowDur: 1.4,
+  logoOutStart: 18.15,   // логотип растворяется в свете
+  logoOutDur: 0.25,
+  flashRiseStart: 17.9,  // плавно, а в самом конце резко — золото-белое ослепление
+  flashPeakStart: 18.3,
+  flashPeakEnd: 18.5,
+  blendStart: 18.33,     // целиком под белым пиком камера переходит на дугу облёта INTRO
+  blendEnd: 18.47,
 });
 
+// Облёт INTRO при tIntro = 0 (introDirector.js): угол 1.25, радиус 14.4/16.8 → 12/14, высота 13.4 → 8.6
+// за 2.55 * INTRO_TIME_SCALE с (облёт замедлен)
+const INTRO_START_ANGLE = 1.25;
+const INTRO_SPIN_SEC = 2.55 * INTRO_TIME_SCALE;
+const INTRO_OMEGA = (0.75 * Math.PI * 3.2) / INTRO_SPIN_SEC;
+
 const _preludeBeats = {
-  veil: 1,
-  boot: 0,
-  scanP: [0, 0, 0, 0],
-  sweepIndex: -1,
-  sweepProgress: 0,
-  sweepDur: 1,
-  revealLevel: 0,
-  revealSec: 5.45,
-  lock: 0,
-  haloPulse: 0,
-  idleMix: 0,
-  shimmerSweep: -1,
-  overlayAlpha: 0,
-  backdropDissolve: 0,
-  sceneObjectsVisible: false,
-  pullOut: 0,
-  logoScale: 1.28,
+  veil: 1, approach: 0, flight: 0, turn: 0, zoom: 0, shake: 0,
+  cutTop: 0, cutBottom: 0, cutLeft: 0, cutRight: 0, breathe: 0,
+  open: 0, curl: 0, rim: 0, logoAlpha: 0, letterGlow: 0, flash: 0, blend: 0, peakEnd: 18.5,
+  star1: -1, star2: -1, scanL: -1, scanR: -1,
 };
 
 function preludeClamp01(x) {
@@ -157,30 +171,150 @@ function preludeSmoother(x) {
   return c * c * c * (c * (c * 6 - 15) + 10);
 }
 
-/** Момент (с от начала стадии), когда сканер полностью проявил логотип: конец 4-го прохода луча. */
-export function getLogoPreludeRevealSec(duration = STAGE_DURATIONS.logo_prelude) {
-  const safeDur = Math.max(0.5, Number.isFinite(duration) ? duration : LOGO_PRELUDE_BASE_DURATION);
-  const k = safeDur / LOGO_PRELUDE_BASE_DURATION;
-  const T = LOGO_PRELUDE_TIMING;
-  return (T.sweepStart + (LOGO_PRELUDE_SCAN_SWEEPS - 1) * T.sweepStep + T.sweepDur) * k;
+/** Линейная фаза в окне [start, start + dur]: −1 до начала и после конца, иначе 0..1. */
+function preludeWindow(t, start, dur) {
+  const u = (t - start) / dur;
+  return u < 0 || u > 1 ? -1 : u;
 }
 
-/** audio.mp3 стартует не с нуля, а в момент полного проявления логотипа сканером. */
+/** audio.mp3 (3 с) звучит в финале заставки: логотип в прорыве, накал букв, ослепление. */
 export function getLogoPreludeAudioStartSec(duration = STAGE_DURATIONS.logo_prelude) {
-  return Number(getLogoPreludeRevealSec(duration).toFixed(3));
+  const safeDur = Math.max(0.5, Number.isFinite(duration) ? duration : LOGO_PRELUDE_BASE_DURATION);
+  return Number(Math.max(0, safeDur - 3.0).toFixed(3));
 }
+
+const _layoutCache = {};
 
 /**
- * Общая раскадровка заставки «Сканер SECUDEX» (её читают камера, логотип, сканер и звук).
- * Опорные тайминги при длительности 9.2 с:
- * 0.00 .. 0.50 — чёрная вуаль уходит, видна пустая тёмная камера сканера;
- * 0.35 .. 0.95 — включается рамка-видоискатель и направляющие излучателей по 4 сторонам;
- * 1.00 .. 5.45 — 4 прохода луча по очереди: слева → сверху → справа → снизу.
- *                Каждый проход проявляет следующий слой логотипа: контур → голограмма → цвет → литой металл;
- * 5.45 .. 6.05 — «захват цели»: рамка сжимается, вспышка, блик; стартует audio.mp3;
- * 6.00 .. 7.40 — фон растворяется по шуму, за ним уже стоят куб, сферы и платформы;
- * 6.25 .. 9.20 — камера по дуге улетает точно в стартовую точку облёта INTRO.
+ * Геометрия заставки (мировые единицы). Платформа — в начале координат. Портал стоит далеко и выше,
+ * его нормаль normal смотрит в измерение; ось портала проходит через центр платформы, поэтому сквозь
+ * прорыв она видна вдали. right / up / normal — базис плоскости портала (локальные x, y, h).
+ * paths — траектории звёзд и сканеров в локальных координатах портала (сегменты: квадратичная Безье / линия).
  */
+export function getLogoPreludeLayout(isMobile = false) {
+  const key = isMobile ? 'mobile' : 'desktop';
+  if (_layoutCache[key]) return _layoutCache[key];
+
+  const center = { x: 0, y: 34, z: 92 };
+  const target = { x: 0, y: 3.5, z: -0.5 };
+  let dx = target.x - center.x;
+  let dy = target.y - center.y;
+  let dz = target.z - center.z;
+  const axisLen = Math.hypot(dx, dy, dz);
+  dx /= axisLen; dy /= axisLen; dz /= axisLen;
+  // right = d × Y, up = right × d: правая и верхняя стороны кадра камеры, смотрящей вдоль оси на платформу
+  let rx = -dz;
+  let rz = dx;
+  const rl = Math.hypot(rx, rz) || 1;
+  rx /= rl; rz /= rl;
+  const ux = -rz * dy;
+  const uy = rz * dx - rx * dz;
+  const uz = rx * dy;
+
+  const W = isMobile ? 7.5 : 14.0;
+  const H = isMobile ? 11.0 : 8.5;
+  const hoverDist = isMobile ? 30 : 24;
+  const paths = [
+    // Звезда 1: проносится перед камерой слева направо и режет верхнюю линию
+    [
+      { u0: 0.0, u1: 0.3, p0: [-3.4 * W, 1.6 * H, 8], q: [-1.7 * W, H, 0.3], p1: [-W, H, 0.3] },
+      { u0: 0.3, u1: 0.72, p0: [-W, H, 0.3], p1: [W, H, 0.3] },
+      { u0: 0.72, u1: 1.0, p0: [W, H, 0.3], q: [1.7 * W, H, 0.3], p1: [3.2 * W, 1.5 * H, 6] },
+    ],
+    // Звезда 2: выходит снизу и режет нижнюю линию справа налево, как ножом
+    [
+      { u0: 0.0, u1: 0.3, p0: [1.9 * W, -3.5 * H, 6], q: [1.6 * W, -H, 0.3], p1: [W, -H, 0.3] },
+      { u0: 0.3, u1: 0.8, p0: [W, -H, 0.3], p1: [-W, -H, 0.3] },
+      { u0: 0.8, u1: 1.0, p0: [-W, -H, 0.3], q: [-1.6 * W, -H, 0.3], p1: [-2.2 * W, -1.6 * H, 3] },
+    ],
+    // Сканер слева: стартует из-за камеры, режет левую линию сверху вниз
+    [
+      { u0: 0.0, u1: 0.45, p0: [-0.35 * W, -0.25 * H, hoverDist + 6], q: [-1.3 * W, 1.6 * H, 2], p1: [-W, H, 0.3] },
+      { u0: 0.45, u1: 0.92, p0: [-W, H, 0.3], p1: [-W, -H, 0.3] },
+      { u0: 0.92, u1: 1.0, p0: [-W, -H, 0.3], q: [-W, -1.3 * H, 0.3], p1: [-1.1 * W, -1.6 * H, 2] },
+    ],
+    // Сканер справа: зеркально
+    [
+      { u0: 0.0, u1: 0.45, p0: [0.35 * W, -0.25 * H, hoverDist + 6], q: [1.3 * W, 1.6 * H, 2], p1: [W, H, 0.3] },
+      { u0: 0.45, u1: 0.92, p0: [W, H, 0.3], p1: [W, -H, 0.3] },
+      { u0: 0.92, u1: 1.0, p0: [W, -H, 0.3], q: [W, -1.3 * H, 0.3], p1: [1.1 * W, -1.6 * H, 2] },
+    ],
+  ];
+
+  const layout = Object.freeze({
+    center,
+    target,
+    normal: { x: -dx, y: -dy, z: -dz },
+    right: { x: rx, y: 0, z: rz },
+    up: { x: ux, y: uy, z: uz },
+    axisLen,
+    halfW: W,
+    halfH: H,
+    flapW: isMobile ? 1.6 : 2.4,
+    startDist: isMobile ? 82 : 70,
+    hoverDist,
+    stopDist: isMobile ? 30 : 24,
+    logoWidth: 1.8 * W,
+    logoOffset: 0.6,
+    skyRadius: 170, // вся капсула измерения в пределах far = 380 камеры
+    fov: isMobile ? 58 : 50,
+    fovLogo: isMobile ? 34 : 21,
+    paths,
+  });
+  _layoutCache[key] = layout;
+  return layout;
+}
+
+function evalCometPath(path, u, o) {
+  let seg = path[path.length - 1];
+  for (let i = 0; i < path.length; i++) {
+    if (u <= path[i].u1) { seg = path[i]; break; }
+  }
+  const s = preludeClamp01((u - seg.u0) / (seg.u1 - seg.u0));
+  if (seg.q) {
+    const a = (1 - s) * (1 - s);
+    const m = 2 * (1 - s) * s;
+    const c = s * s;
+    o[0] = a * seg.p0[0] + m * seg.q[0] + c * seg.p1[0];
+    o[1] = a * seg.p0[1] + m * seg.q[1] + c * seg.p1[1];
+    o[2] = a * seg.p0[2] + m * seg.q[2] + c * seg.p1[2];
+  } else {
+    o[0] = seg.p0[0] + (seg.p1[0] - seg.p0[0]) * s;
+    o[1] = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * s;
+    o[2] = seg.p0[2] + (seg.p1[2] - seg.p0[2]) * s;
+  }
+  return o;
+}
+
+const _cA = [0, 0, 0];
+const _cB = [0, 0, 0];
+
+/** Голова кометы/сканера в локальных координатах портала + направление полёта (для хвоста). */
+function writeComet(comet, path, u) {
+  if (u < 0) {
+    comet.alpha = 0;
+    return;
+  }
+  evalCometPath(path, u, _cA);
+  evalCometPath(path, Math.max(0, u - 0.015), _cB);
+  let vx = _cA[0] - _cB[0];
+  let vy = _cA[1] - _cB[1];
+  let vh = _cA[2] - _cB[2];
+  const vl = Math.hypot(vx, vy, vh);
+  if (vl < 1e-6) { vx = 1; vy = 0; vh = 0; } else { vx /= vl; vy /= vl; vh /= vl; }
+  comet.x = _cA[0];
+  comet.y = _cA[1];
+  comet.h = _cA[2];
+  comet.dx = vx;
+  comet.dy = vy;
+  comet.dh = vh;
+  comet.alpha = preludeSmooth(u / 0.08) * (1 - preludeSmooth((u - 0.9) / 0.1));
+}
+
+function createPreludeComets() {
+  return [0, 1, 2, 3].map(() => ({ x: 0, y: 0, h: 0, dx: 1, dy: 0, dh: 0, alpha: 0 }));
+}
+
 function computeLogoPreludeBeats(stageTimer, duration) {
   const safeDur = Math.max(0.5, Number.isFinite(duration) ? duration : LOGO_PRELUDE_BASE_DURATION);
   const t = Math.min(safeDur, Math.max(0, Number.isFinite(stageTimer) ? stageTimer : 0));
@@ -189,143 +323,173 @@ function computeLogoPreludeBeats(stageTimer, duration) {
   const b = _preludeBeats;
 
   const veilDur = T.veilDur * k;
-  b.veil = t < veilDur ? Math.pow(1 - t / veilDur, 1.6) : 0;
-  b.boot = preludeSmooth((t - T.bootStart * k) / (T.bootDur * k));
+  b.veil = t < veilDur ? Math.pow(1 - t / veilDur, 1.5) : 0;
 
-  const sweepDur = T.sweepDur * k;
-  b.sweepDur = sweepDur;
-  b.sweepIndex = -1;
-  b.sweepProgress = 0;
-  let level = 0;
-  for (let i = 0; i < LOGO_PRELUDE_SCAN_SWEEPS; i++) {
-    const start = (T.sweepStart + i * T.sweepStep) * k;
-    const lin = preludeClamp01((t - start) / sweepDur);
-    // Луч идёт почти равномерно, с мягким разгоном и торможением у краёв
-    const p = lin * 0.45 + preludeSmooth(lin) * 0.55;
-    b.scanP[i] = p;
-    level += p;
-    if (b.sweepIndex < 0 && t >= start && lin < 1) {
-      b.sweepIndex = i;
-      b.sweepProgress = p;
-    }
-  }
-  b.revealLevel = level;
+  // Звёзды и сканеры: линейная фаза полёта, разрез тянется ровно за головой (по участку пути вдоль линии)
+  b.star1 = preludeWindow(t, T.star1Start * k, T.star1Dur * k);
+  b.star2 = preludeWindow(t, T.star2Start * k, T.star2Dur * k);
+  b.scanL = preludeWindow(t, T.scanStart * k, T.scanDur * k);
+  b.scanR = b.scanL;
+  b.cutTop = preludeClamp01(((t - T.star1Start * k) / (T.star1Dur * k) - 0.3) / 0.42);
+  b.cutBottom = preludeClamp01(((t - T.star2Start * k) / (T.star2Dur * k) - 0.3) / 0.5);
+  b.cutLeft = preludeClamp01(((t - T.scanStart * k) / (T.scanDur * k) - 0.45) / 0.47);
+  b.cutRight = b.cutLeft;
 
-  const revealSec = getLogoPreludeRevealSec(safeDur);
-  b.revealSec = revealSec;
-  b.lock = preludeClamp01((t - revealSec) / (T.lockDur * k));
-  b.haloPulse = b.lock > 0 && b.lock < 1 ? Math.sin(Math.PI * Math.sqrt(b.lock)) : 0;
-  const sweepLocal = (t - revealSec) / Math.max(0.2, 0.9 * k);
-  b.shimmerSweep = sweepLocal <= 0 ? -1 : (sweepLocal >= 1 ? 1.2 : -1 + sweepLocal * 2.2);
+  b.approach = preludeSmoother((t - T.approachStart * k) / (T.approachDur * k));
+  // Короткий толчок камеры от пролетевших мимо сканеров
+  const shakeLin = preludeClamp01((t - T.scanStart * k) / ((T.scanDur + 0.5) * k));
+  b.shake = shakeLin > 0 && shakeLin < 1 ? Math.sin(Math.PI * Math.min(1, shakeLin * 3)) * Math.pow(1 - shakeLin, 2) : 0;
 
-  // Сцена включается под ещё целым фоном, чтобы первый её кадр не был виден
-  b.sceneObjectsVisible = t >= revealSec + T.sceneDelay * k;
-  b.backdropDissolve = preludeSmooth((t - (revealSec + T.dissolveDelay * k)) / (T.dissolveDur * k));
-  b.overlayAlpha = b.boot * (1 - b.backdropDissolve);
+  b.open = preludeSmooth((t - T.openStart * k) / (T.openDur * k));
+  b.curl = preludeSmoother((t - T.curlStart * k) / (T.curlDur * k));
+  // Недорезанная мембрана «дышит» между разрезами, пока прорыв не раскрылся
+  b.breathe = preludeSmooth((t - T.approachStart * k) / (1.0 * k)) * (1 - b.open);
+  b.rim = 1 - b.curl * 0.55;
 
-  const pullStart = revealSec + T.pullDelay * k;
-  const pullRaw = t >= safeDur ? 1 : (t - pullStart) / Math.max(0.05, safeDur - pullStart);
-  b.pullOut = preludeSmoother(pullRaw);
-  b.logoScale = 1.28 - 0.28 * preludeClamp01(pullRaw);
+  b.flight = preludeSmoother((t - T.flightStart * k) / (T.flightDur * k));
+  b.turn = preludeSmoother((t - T.turnStart * k) / (T.turnDur * k));
+  b.zoom = preludeSmoother((t - T.zoomStart * k) / (T.zoomDur * k));
+
+  b.logoAlpha = preludeSmooth((t - T.logoInStart * k) / (T.logoInDur * k))
+    * (1 - preludeSmooth((t - T.logoOutStart * k) / (T.logoOutDur * k)));
+  b.letterGlow = Math.pow(preludeClamp01((t - T.glowStart * k) / (T.glowDur * k)), 2.2);
+
+  // Ослепление: плавный рост, в самом конце резкий выход в золото-белый, удержание, затухание к концу стадии
+  const riseS = T.flashRiseStart * k;
+  const peakS = T.flashPeakStart * k;
+  const peakE = T.flashPeakEnd * k;
+  if (t < riseS) b.flash = 0;
+  else if (t < peakS) b.flash = Math.pow((t - riseS) / (peakS - riseS), 3.2);
+  else if (t < peakE) b.flash = 1;
+  else b.flash = t >= safeDur ? 0 : 1 - preludeSmooth((t - peakE) / Math.max(0.05, safeDur - peakE));
+
+  b.blend = preludeSmoother((t - T.blendStart * k) / ((T.blendEnd - T.blendStart) * k));
+  b.peakEnd = peakE;
   return b;
 }
 
 /**
- * Чистая математика заставки «Сканер SECUDEX» перед стартовым облётом куба и сфер.
- * Раскадровка — в computeLogoPreludeBeats: 4 прохода луча по очереди проявляют логотип,
- * затем захват цели, растворение фона и пролёт камеры по дуге в стартовую точку облёта (без чёрной склейки).
- * - Пока логотип сканируется, куб и сферы скрыты (sceneObjectsVisible = false): максимум FPS и акцент на логотипе.
- * - audio.mp3 запускается не с 0 с, а в момент полного проявления логотипа (shouldTriggerAudio, audioStartSec).
- * - В конце камера приходит точно в начальную точку орбиты STAGES.INTRO (tIntro = 0).
+ * Чистая математика заставки «Разрыв измерения SECUDEX» перед стартовым облётом куба и сфер.
+ * - Камера: стоит → кинематографичный подъезд к разрезам → замирает → пролёт по оси портала к платформе →
+ *   остановка → плавный разворот (рысканье 180° + тангаж) к порталу. Up всегда мировой Y — без крена.
+ * - Под белым пиком ослепления камера переходит на дугу облёта и приходит ровно в стартовую позу INTRO;
+ *   дуга продолжена назад во времени с той же скоростью, что у облёта, — стык без рывка.
+ * - audio.mp3 запускается за 3 с до конца (shouldTriggerAudio, audioStartSec).
  */
 export function getLogoPreludeState(
   stageTimer,
   isMobile = false,
   duration = STAGE_DURATIONS.logo_prelude,
-  out = {
-    progress: 0,
-    assembleProgress: 0,
-    wordmarkReveal: 0,
-    shimmerSweep: -1,
-    haloPulse: 0,
-    ringReveal: 0,
-    darkAlpha: 0,
-    sceneObjectsVisible: false,
-    shouldTriggerAudio: false,
-    audioStartSec: 1.6,
-    camX: 0,
-    camY: 3.6,
-    camZ: 8.2,
-    lookX: 0,
-    lookY: 3.6,
-    lookZ: 0.42,
-    fov: 46,
-    warpBoost: 0,
-    revealLevel: 0,
-    sweepIndex: -1,
-    sweepProgress: 0,
-    sweepDur: 1,
-    scanLock: 0,
-    scannerAlpha: 0,
-    backdropDissolve: 0,
-  }
+  out = {}
 ) {
   const safeDur = Math.max(0.5, Number.isFinite(duration) ? duration : STAGE_DURATIONS.logo_prelude);
   const t = Math.min(safeDur, Math.max(0, Number.isFinite(stageTimer) ? stageTimer : 0));
-  const beats = computeLogoPreludeBeats(t, safeDur);
+  const k = safeDur / LOGO_PRELUDE_BASE_DURATION;
+  const b = computeLogoPreludeBeats(t, safeDur);
+  const L = getLogoPreludeLayout(isMobile);
   const audioStartSec = getLogoPreludeAudioStartSec(safeDur);
+  const C = L.center;
+  const N = L.normal;
 
-  // Точная начальная поза облёта в introDirector.js при tIntro = 0:
-  // angle = 1.25, rad = isMobile ? 16.8 : 14.4, camY = 13.4, look = (0, 3.45, -0.2), fov = 48
-  const introStartAngle = 1.25;
-  const introStartRad = isMobile ? 16.8 : 14.4;
-  const introCamY = 13.4;
+  // Поза A — ось портала: s > 0 — в измерении, s < 0 — по другую сторону, у платформы
+  const flightLen = L.hoverDist + L.axisLen - L.stopDist;
+  const s = L.startDist - (L.startDist - L.hoverDist) * b.approach - flightLen * b.flight;
+  const shakeAmp = 0.07 * b.shake;
+  const shX = Math.sin(t * 53.0) * shakeAmp;
+  const shY = Math.cos(t * 41.0) * shakeAmp;
+  const aX = C.x + N.x * s + L.right.x * shX + L.up.x * shY;
+  const aY = C.y + N.y * s + L.up.y * shY;
+  const aZ = C.z + N.z * s + L.right.z * shX + L.up.z * shY;
 
-  // Фронтальный план: во время сканирования камера медленно наезжает на логотип (мобильный — дальше, чтобы логотип влез в портрет)
-  const closeDist = isMobile ? 9.4 : 5.2;
-  const holdDist = isMobile ? 8.7 : 4.55;
-  const baseFov = isMobile ? 52 : 45;
-  const anchorY = 3.60;
-  const anchorZ = 0.42;
-  const approach = preludeSmooth(t / Math.max(0.1, beats.revealSec + 0.6));
-  const frontDist = closeDist + (holdDist - closeDist) * approach;
-  // Едва заметный «дрейф» ручной камеры, затухает к моменту пролёта
-  const drift = (1 - beats.pullOut) * 0.035;
-  const frontX = Math.sin(t * 0.7) * drift;
-  const frontY = anchorY - 0.04 + Math.cos(t * 0.55) * drift * 0.6;
+  // Взгляд: вдоль оси на платформу (в начале чуть ниже оси — портал «вдали и выше» в кадре),
+  // затем разворот к порталу: азимут +180°, тангаж зеркально вверх
+  const az0 = Math.atan2(-N.x, -N.z);
+  const p0 = Math.asin(-N.y);
+  const az = az0 - Math.PI * b.turn;
+  const pitch = p0 - 0.16 * (1 - b.approach) * (1 - b.flight) + (-2 * p0) * b.turn;
+  const afX = Math.cos(pitch) * Math.sin(az);
+  const afY = Math.sin(pitch);
+  const afZ = Math.cos(pitch) * Math.cos(az);
+  const aDist = 10;
+  const aFov = L.fov + 6 * Math.sin(Math.PI * b.flight) + (L.fovLogo - L.fov) * b.zoom;
 
-  // Пролёт по дуге: угол, радиус, высота и центр орбиты интерполируются отдельно (а не прямая между точками),
-  // поэтому камера облетает логотип сбоку, поднимаясь, и приходит ровно в стартовую точку INTRO
-  const pull = beats.pullOut;
-  const arcAngle = introStartAngle * pull;
-  const arcRad = frontDist + (introStartRad - frontDist) * pull;
-  const arcCenterZ = anchorZ * (1 - pull);
-  const lift = pull * pull * (3 - 2 * pull);
-  out.camX = frontX * (1 - pull) + Math.sin(arcAngle) * arcRad;
-  out.camY = frontY + (introCamY - frontY) * lift;
-  out.camZ = arcCenterZ + Math.cos(arcAngle) * arcRad;
-  out.lookX = 0;
-  out.lookY = anchorY + (3.45 - anchorY) * pull;
-  out.lookZ = anchorZ + (-0.2 - anchorZ) * pull;
-  out.fov = baseFov + (48 - baseFov) * pull;
-  out.warpBoost = 0;
+  // Поза B — дуга облёта INTRO (в t = duration ровно его стартовая поза)
+  const startRad = isMobile ? 16.8 : 14.4;
+  const endRad = isMobile ? 14.0 : 12.0;
+  const back = safeDur - t;
+  const ang = INTRO_START_ANGLE - INTRO_OMEGA * back;
+  const rad = startRad + ((startRad - endRad) / INTRO_SPIN_SEC) * back;
+  const bX = Math.sin(ang) * rad;
+  const bY = 13.4 + (4.8 / INTRO_SPIN_SEC) * back;
+  const bZ = Math.cos(ang) * rad;
+  const bLookY = 3.45 + (0.65 / INTRO_SPIN_SEC) * back;
+  const bLookZ = -0.2;
+  const bDist = Math.hypot(bX, bLookY - bY, bLookZ - bZ) || 1;
+  const bfX = -bX / bDist;
+  const bfY = (bLookY - bY) / bDist;
+  const bfZ = (bLookZ - bZ) / bDist;
+
+  const w = b.blend;
+  out.camX = aX + (bX - aX) * w;
+  out.camY = aY + (bY - aY) * w;
+  out.camZ = aZ + (bZ - aZ) * w;
+  if (w >= 1) {
+    out.lookX = 0;
+    out.lookY = bLookY;
+    out.lookZ = bLookZ;
+  } else {
+    let fX = afX + (bfX - afX) * w;
+    let fY = afY + (bfY - afY) * w;
+    let fZ = afZ + (bfZ - afZ) * w;
+    const fLen = Math.hypot(fX, fY, fZ) || 1;
+    fX /= fLen; fY /= fLen; fZ /= fLen;
+    const dist = aDist + (bDist - aDist) * w;
+    out.lookX = out.camX + fX * dist;
+    out.lookY = out.camY + fY * dist;
+    out.lookZ = out.camZ + fZ * dist;
+  }
+  out.upX = 0;
+  out.upY = 1;
+  out.upZ = 0;
+  out.fov = aFov + (48 - aFov) * w;
+  out.warpBoost = 0.12 * Math.sin(Math.PI * b.flight);
+
+  // Камера в локальных координатах портала (x — right, y — up, h — normal): h > 0 — измерение
+  const rX = out.camX - C.x;
+  const rY = out.camY - C.y;
+  const rZ = out.camZ - C.z;
+  out.camLocalX = rX * L.right.x + rZ * L.right.z;
+  out.camLocalY = rX * L.up.x + rY * L.up.y + rZ * L.up.z;
+  out.camSide = rX * N.x + rY * N.y + rZ * N.z;
+
+  if (!out.comets) out.comets = createPreludeComets();
+  writeComet(out.comets[0], L.paths[0], b.star1);
+  writeComet(out.comets[1], L.paths[1], b.star2);
+  writeComet(out.comets[2], L.paths[2], b.scanL);
+  writeComet(out.comets[3], L.paths[3], b.scanR);
+  let cometA = 0;
+  for (let i = 0; i < 4; i++) cometA = Math.max(cometA, out.comets[i].alpha);
 
   out.progress = t / safeDur;
-  // Логотип в заставке уже в финальной раскладке (щит слева, надпись справа) — его проявляет сканер
-  out.assembleProgress = 1;
-  out.wordmarkReveal = 1;
-  out.shimmerSweep = beats.shimmerSweep;
-  out.haloPulse = beats.haloPulse;
-  out.ringReveal = beats.haloPulse;
-  out.darkAlpha = beats.veil;
-  out.revealLevel = beats.revealLevel;
-  out.sweepIndex = beats.sweepIndex;
-  out.sweepProgress = beats.sweepProgress;
-  out.sweepDur = beats.sweepDur;
-  out.scanLock = beats.lock;
-  out.scannerAlpha = beats.overlayAlpha;
-  out.backdropDissolve = beats.backdropDissolve;
-  out.sceneObjectsVisible = beats.sceneObjectsVisible;
+  out.darkAlpha = b.veil;
+  out.sceneObjectsVisible = true;
+  out.contour = preludeSmooth((t - 0.5 * k) / (1.4 * k)) * (1 - b.open);
+  out.cutTop = b.cutTop;
+  out.cutBottom = b.cutBottom;
+  out.cutLeft = b.cutLeft;
+  out.cutRight = b.cutRight;
+  out.breathe = b.breathe;
+  out.open = b.open;
+  out.curl = b.curl;
+  out.rim = b.rim;
+  out.logoAlpha = b.logoAlpha;
+  out.letterGlow = b.letterGlow;
+  out.flash = b.flash;
+  out.bloomBoost = Math.max(cometA * 0.3, b.letterGlow * 0.9, b.flash);
+  // Туман основной сцены разрежается с дальностью камеры, чтобы платформа читалась издалека сквозь прорыв
+  const camDist = Math.hypot(out.camX, out.camY, out.camZ);
+  out.fogScale = w >= 1 ? 1 : Math.min(1, Math.max(0.08, 20 / Math.max(1, camDist)));
+  out.portalVisible = t < b.peakEnd;
   out.shouldTriggerAudio = t >= audioStartSec;
   out.audioStartSec = audioStartSec;
   return out;
@@ -502,9 +666,12 @@ export function computeCinemaOptics(stage, camDistance, isWarpActive = false, ou
     baseBloom = 0.14;
   }
 
+  // Заставка: раскалённые разрезы, сканеры, накал букв и ослепление усиливают bloom и оптику (out.preludeBoost 0..1)
+  const preludeBoost = stage === STAGES.LOGO_PRELUDE ? Math.min(1, Math.max(0, out.preludeBoost || 0)) : 0;
+  if (preludeBoost > 0) baseBloom = Math.max(baseBloom, 0.16) + preludeBoost * 0.55;
   const bloomScale = profile?.bloomStrengthScale ?? 1.0;
   out.bloomStrength = Number((baseBloom * bloomScale).toFixed(3));
-  out.chromaAmount = isWarpActive ? 0.0011 : (stage === STAGES.VERDICT || stage === STAGES.BEAM_ASCENT ? 0.00028 : 0);
+  out.chromaAmount = isWarpActive ? 0.0011 : (stage === STAGES.VERDICT || stage === STAGES.BEAM_ASCENT ? 0.00028 : preludeBoost * 0.0008);
 
   const allowAnamorphic = profile?.anamorphicStreak ?? false;
   if (!allowAnamorphic) {
@@ -513,6 +680,8 @@ export function computeCinemaOptics(stage, camDistance, isWarpActive = false, ou
     out.anamorphicAmount = 0.34;
   } else if (stage === STAGES.ANALYSIS || stage === STAGES.TRANSFER || stage === STAGES.CONTRACT_BRIEF) {
     out.anamorphicAmount = 0.22;
+  } else if (stage === STAGES.LOGO_PRELUDE) {
+    out.anamorphicAmount = 0.12 + preludeBoost * 0.4;
   } else {
     out.anamorphicAmount = 0.12;
   }
@@ -815,32 +984,9 @@ export function getContractBalanceState(
     totalRiskWeight += pages[i]?.riskWeight ?? 0.16;
   }
 
-  if (stage === STAGES.LOGO_PRELUDE) {
-    const beats = computeLogoPreludeBeats(stageTimer, STAGE_DURATIONS.logo_prelude);
-
-    out.mode = 'prelude_scan';
-    out.logoScale = beats.logoScale;
-    out.logoSplit = 0;
-    out.logoAssemble = 1;
-    out.wordmarkReveal = 1;
-    out.shimmerSweep = beats.shimmerSweep;
-    out.haloPulse = beats.haloPulse;
-    out.revealLevel = beats.revealLevel;
-    out.sweepIndex = beats.sweepIndex;
-    out.sweepProgress = beats.sweepProgress;
-    out.scanLock = beats.lock;
-    out.scannerAlpha = beats.overlayAlpha;
-    out.backdropDissolve = beats.backdropDissolve;
-    out.scalesReveal = 0;
-    out.absorbProgress = 0;
-    out.supplierPct = 50;
-    out.clientPct = 50;
-    out.tiltRad = 0;
-    out.activeWeightsCount = 0;
-    return out;
-  }
-
+  // В заставке-портале сцена видна через вырез, поэтому 3D-логотип над кубом стоит как в облёте (без скачка на стыке)
   if (
+    stage === STAGES.LOGO_PRELUDE ||
     stage === STAGES.INTRO ||
     stage === STAGES.CONTRACT_DROP ||
     stage === STAGES.CONTRACT_BRIEF

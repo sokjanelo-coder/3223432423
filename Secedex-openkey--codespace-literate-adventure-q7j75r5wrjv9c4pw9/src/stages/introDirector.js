@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { STAGE_DURATIONS } from '../config/stages.js';
+import { STAGE_DURATIONS, INTRO_TIME_SCALE } from '../config/stages.js';
 import { shouldPlayStartupIntro } from './timelineMath.js';
 
 const _vPos = new THREE.Vector3();
@@ -21,10 +21,11 @@ export function updateIntroDirector({
   onIntroComplete,
 }) {
   const playStartupIntro = shouldPlayStartupIntro(state.hasPlayedStartupIntro, state.stage);
-  const tIntro = state.stageTimer;
+  // Внутренняя шкала облёта: исходные фазы 0..6.2 с проигрываются в INTRO_TIME_SCALE раз медленнее
+  const tIntro = state.stageTimer / INTRO_TIME_SCALE;
   state.introWarpBoost = 0;
 
-  if (playStartupIntro && tIntro < STAGE_DURATIONS.intro) {
+  if (playStartupIntro && state.stageTimer < STAGE_DURATIONS.intro) {
     controls.enabled = false;
     if (tIntro < 2.55) {
       const u = tIntro / 2.55;
@@ -108,7 +109,7 @@ export function updateIntroDirector({
       camera.fov = 52 - 4 * zoomEase;
       camera.updateProjectionMatrix();
     }
-  } else if (!state.userInteracting && !state.userCameraOverride && (!state.introZoomSettled || (state.hasPlayedStartupIntro && tIntro < 1.8))) {
+  } else if (!state.userInteracting && !state.userCameraOverride && (!state.introZoomSettled || (state.hasPlayedStartupIntro && state.stageTimer < 1.8))) {
     if (playStartupIntro) {
       state.introZoomSettled = true;
       state.hasPlayedStartupIntro = true;

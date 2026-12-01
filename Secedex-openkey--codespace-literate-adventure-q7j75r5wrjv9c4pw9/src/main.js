@@ -13,6 +13,7 @@ import { createContractRig } from './scene/contractRig.js';
 import { createRiskAbsorptionRig } from './scene/riskAbsorption.js';
 import { createPolarRelayRig } from './scene/polarRelay.js';
 import { createRoboMenuRig } from './scene/roboMenuRig.js';
+import { createLogoPreludeRig } from './scene/logoPreludeRig.js';
 import { createStageRunner } from './stages/stageRunner.js';
 import { createHudController } from './ui/hudController.js';
 import { createSceneWarmup, prewarmStartupRoots, waitForGpuIdle } from './core/warmup.js';
@@ -91,7 +92,7 @@ function applyQualityStep(level) {
   }
 }
 
-const { scene, camera, renderer, controls, composer, isUsingComposer, sceneStats, lights, renderFrame, stepDownPerformance } =
+const { scene, camera, renderer, controls, composer, isUsingComposer, sceneStats, lights, renderFrame, stepDownPerformance, setPreludeBoost } =
   initSceneRenderer(container, deviceProfile, isSoftwareGl, gpuInfo.isIntegratedGpu, { onQualityStep: applyQualityStep });
 
 const rawMaxAnisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -125,6 +126,7 @@ if (contractRig.disintegrateCloud && contractRig.cloudCount) {
 }
 const riskRig = createRiskAbsorptionRig(scene, maxAnisotropy, isMobile, aiRig.agentSpecs, aiRig.flagshipPos, useLightTextures);
 const polarRelayRig = createPolarRelayRig(scene, camera, aiRig.flagshipPos, aiRig.flagshipSphere.radius, maxAnisotropy, metalTex, metalNormalTex);
+const logoPreludeRig = createLogoPreludeRig(scene, maxAnisotropy, isMobile);
 
 let stageRunner = null;
 const hud = createHudController({
@@ -180,6 +182,8 @@ stageRunner = createStageRunner({
   riskRig,
   polarRelayRig,
   logoBalanceRig,
+  logoPreludeRig,
+  setPreludeBoost,
   roboMenuRig,
   sfx,
   voicePlayer,
@@ -289,6 +293,7 @@ const startupWarmRoots = [
   cubeRig.cubeGroup,
   aiRig.aiRootGroup,
   roboMenuRig.root,
+  ...logoPreludeRig.warmRoots,
 ];
 
 // Оставшиеся стадии (договор, весы, лучи передачи, окно юриста и запасные текстуры листов) допрогреваются
