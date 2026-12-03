@@ -122,7 +122,20 @@ app.use((err, _req, res, _next) => {
 });
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`Secudex server listening on http://${HOST}:${PORT}`);
+  const url = `http://${HOST}:${PORT}`;
+  console.log(`Secudex server listening on ${url}`);
+  console.log(`Debug log file: ${DEBUG_LOG_FILE} (open with ?debug=perf to stream browser telemetry)`);
+  enqueueDebugLog(() => appendDebugLog(JSON.stringify(normalizeDebugEntry({
+    timestamp: new Date().toISOString(),
+    type: 'server-start',
+    stage: 'server',
+    fps: null,
+    frameTimeMs: null,
+    message: `Secudex server started on ${url} | pid=${process.pid} | node=${process.version}`,
+    stack: '',
+  })))).catch((err) => {
+    console.error('Failed to write server-start entry to debug.log:', err);
+  });
 });
 
 server.on('error', (err) => {

@@ -3,3 +3,9 @@
 
 # Зависимости
 node_modules/
+
+.kilocode/config.json
+.kilo/
+
+.kilocode/config.json
+.kilo/

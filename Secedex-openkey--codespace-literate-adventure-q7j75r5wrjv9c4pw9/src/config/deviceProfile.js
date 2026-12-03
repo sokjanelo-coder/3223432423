@@ -7,6 +7,8 @@ export const DEVICE_TIERS = {
 // Разрешение рендера никогда не опускается ниже 1 физического пикселя на CSS-пиксель (нет размытия).
 // FPS добираем ТОЛЬКО количеством частиц и полигонов (geometryDetail / cloudParticleRatio), а не DPR.
 export const MIN_RENDER_DPR = 1;
+export const INTEGRATED_GPU_MAX_DPR = 1.25;
+export const INTEGRATED_GPU_BLOOM_SCALE = 0.25;
 
 const TIER_PROFILES = {
   [DEVICE_TIERS.MOBILE]: {
@@ -37,7 +39,7 @@ const TIER_PROFILES = {
     minDpr: MIN_RENDER_DPR,
     maxDpr: 1.25,
     antialias: true,
-    msaaSamples: 4,
+    msaaSamples: 2,
     geometryDetail: 0.85,
     bloomResolutionScale: 0.35,
     bloomStrengthScale: 0.96,
@@ -104,19 +106,31 @@ export function resolveRenderDpr({
   maxDpr = 1.25,
   minDpr = MIN_RENDER_DPR,
   isSoftwareGl = false,
+  isIntegratedGpu = false,
 } = {}) {
   const floor = Math.max(MIN_RENDER_DPR, Number.isFinite(minDpr) ? minDpr : MIN_RENDER_DPR);
   if (isSoftwareGl) return floor;
   const device = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const cap = Math.max(floor, Number.isFinite(maxDpr) ? maxDpr : floor);
+  let cap = Math.max(floor, Number.isFinite(maxDpr) ? maxDpr : floor);
+  if (isIntegratedGpu) {
+    cap = Math.max(floor, Math.min(cap, INTEGRATED_GPU_MAX_DPR));
+  }
   return Math.max(floor, Math.min(device, cap));
 }
 
 export function getDeviceProfile(env = {}) {
   const tier = detectDeviceTier(env);
   const base = TIER_PROFILES[tier] || TIER_PROFILES[DEVICE_TIERS.LAPTOP];
+  const isIntegratedGpu = Boolean(env.isIntegratedGpu);
   return {
     ...base,
     isMobileLayout: env.width !== undefined ? env.width < 640 : base.isMobileLayout,
+    ...(isIntegratedGpu
+      ? {
+        maxDpr: Math.max(base.minDpr, Math.min(base.maxDpr, INTEGRATED_GPU_MAX_DPR)),
+        msaaSamples: 0,
+        bloomResolutionScale: Math.min(base.bloomResolutionScale, INTEGRATED_GPU_BLOOM_SCALE),
+      }
+      : {}),
   };
 }

@@ -8,7 +8,12 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { CAMERA_LIMITS } from '../config/constants.js';
 import { CinemaOpticsShader } from './shaders.js';
 import { computeCinemaOptics } from '../stages/timelineMath.js';
-import { MIN_RENDER_DPR, resolveRenderDpr } from '../config/deviceProfile.js';
+import {
+  INTEGRATED_GPU_BLOOM_SCALE,
+  INTEGRATED_GPU_MAX_DPR,
+  MIN_RENDER_DPR,
+  resolveRenderDpr,
+} from '../config/deviceProfile.js';
 import { attachSmoothWheelZoom } from './cameraMotion.js';
 
 export function detectGpuInfo() {
@@ -35,13 +40,40 @@ export function detectSoftwareGl() {
 
 function buildStudioSoftboxEnv(renderer) {
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x04060e);
+  envScene.background = new THREE.Color(0x060a16);
 
-  const disposables = [];
+  // Аналитическая C1-гладкая косинусная маска софтбокса (256x256 DataTexture без ступенек Canvas-градиента):
+  // даёт плавный спад яркости к краям = 0 с нулевой производной в центре и по периметру (без колец Маха и засветов на фасках).
+  const maskSize = 256;
+  const maskData = new Uint8Array(maskSize * maskSize * 4);
+  const halfMask = (maskSize - 1) * 0.5;
+  for (let y = 0; y < maskSize; y++) {
+    const ny = (y - halfMask) / halfMask;
+    for (let x = 0; x < maskSize; x++) {
+      const nx = (x - halfMask) / halfMask;
+      const r = Math.min(1, Math.hypot(nx, ny));
+      const falloff = Math.pow(0.5 + 0.5 * Math.cos(Math.PI * r), 1.35);
+      const p = (y * maskSize + x) * 4;
+      maskData[p] = 255;
+      maskData[p + 1] = 255;
+      maskData[p + 2] = 255;
+      maskData[p + 3] = Math.round(falloff * 255);
+    }
+  }
+  const featherTex = new THREE.DataTexture(maskData, maskSize, maskSize, THREE.RGBAFormat);
+  featherTex.minFilter = THREE.LinearFilter;
+  featherTex.magFilter = THREE.LinearFilter;
+  featherTex.needsUpdate = true;
+
+  const disposables = [featherTex];
   const addPanel = (w, h, colorHex, intensity, pos, rot) => {
     const geo = new THREE.PlaneGeometry(w, h);
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex).multiplyScalar(intensity),
+      map: featherTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geo, mat);
@@ -52,20 +84,20 @@ function buildStudioSoftboxEnv(renderer) {
   };
 
   const boxGeo = new THREE.BoxGeometry(36, 26, 36);
-  const boxMat = new THREE.MeshBasicMaterial({ color: 0x090d1c, side: THREE.BackSide });
+  const boxMat = new THREE.MeshBasicMaterial({ color: 0x0b1224, side: THREE.BackSide });
   envScene.add(new THREE.Mesh(boxGeo, boxMat));
   disposables.push(boxGeo, boxMat);
 
-  // Богатые студийные софтбоксы для скульптурной проработки фасок и тяжёлого литого металла
-  addPanel(20, 4.2, 0xf1f5f9, 4.4, [0, 12.2, 3.2], [Math.PI / 2, 0, 0]);
-  addPanel(4.0, 16, 0x38bdf8, 4.2, [-14.5, 2.5, -2.5], [0, Math.PI / 2, 0]);
-  addPanel(4.0, 15, 0x8b5cf6, 3.8, [14.5, 2.0, 1.5], [0, -Math.PI / 2, 0]);
-  addPanel(14, 2.4, 0xf8fafc, 3.2, [2.5, 8.2, 14.5], [0, Math.PI, 0]);
-  addPanel(12, 2.0, 0xcbd5e1, 2.4, [-6.0, -3.5, 13.0], [-0.25, Math.PI + 0.35, 0]);
-  addPanel(22, 22, 0x161b33, 1.15, [0, -11.5, 0], [-Math.PI / 2, 0, 0]);
+  // Сбалансированные студийные софтбоксы: глубокие насыщенные цветоотражения без выбеливания в ACES Filmic
+  addPanel(24, 10.5, 0xe2e8f0, 1.56, [0, 12.6, 3.2], [Math.PI / 2, 0, 0]);
+  addPanel(10.5, 20, 0x38bdf8, 1.62, [-14.8, 2.5, -2.5], [0, Math.PI / 2, 0]);
+  addPanel(10.5, 19, 0x8b5cf6, 1.48, [14.8, 2.0, 1.5], [0, -Math.PI / 2, 0]);
+  addPanel(19, 7.2, 0xdbeafe, 1.28, [2.5, 8.4, 14.8], [0, Math.PI, 0]);
+  addPanel(16, 6.2, 0xcbd5e1, 1.08, [-6.0, -3.5, 13.2], [-0.25, Math.PI + 0.35, 0]);
+  addPanel(28, 28, 0x16203c, 1.05, [0, -11.5, 0], [-Math.PI / 2, 0, 0]);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const rt = pmrem.fromScene(envScene, 0.036);
+  const rt = pmrem.fromScene(envScene, 0.048);
   pmrem.dispose();
   disposables.forEach(d => d.dispose());
   return rt.texture;
@@ -79,18 +111,21 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
   scene.background = new THREE.Color(0x030109);
   scene.fog = new THREE.FogExp2(0x030109, 0.0105);
 
-  const camera = new THREE.PerspectiveCamera(isMobile ? 56 : 48, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 380);
+  // Near-плоскость 0.35 (вместо 0.1) в 3.5 раза повышает точность Z-буфера на кубе, башнях и платформе (ноль z-fighting при зуме)
+  const camera = new THREE.PerspectiveCamera(isMobile ? 56 : 48, window.innerWidth / Math.max(1, window.innerHeight), 0.35, 380);
   camera.position.set(0, -0.1, isMobile ? 22.8 : 17.6);
 
-  // Стабильные 60 FPS: pixelRatio жёстко ограничен сверху значением RENDER_DPR_CAP = 1.5
-  // (Math.min(window.devicePixelRatio, 1.5)), а снизу не опускается ниже 1 (иначе картинка мылится).
-  // Программный GL по-прежнему рисует ровно в 1x.
-  const RENDER_DPR_CAP = 1.5;
+  // Стабильные 60 FPS: pixelRatio ограничен профилем устройства (до 1.5 на ПК, до 1.05 на встроенной графике)
+  // и никогда не опускается ниже 1 (иначе картинка мылится). Программный GL рисует ровно в 1x.
+  const RENDER_DPR_CAP = isIntegratedGpu
+    ? Math.min(deviceProfile?.maxDpr ?? INTEGRATED_GPU_MAX_DPR, INTEGRATED_GPU_MAX_DPR)
+    : Math.min(deviceProfile?.maxDpr ?? 1.5, 1.5);
   const getTargetDpr = () => resolveRenderDpr({
-    devicePixelRatio: Math.min(window.devicePixelRatio, RENDER_DPR_CAP),
+    devicePixelRatio: window.devicePixelRatio,
     maxDpr: RENDER_DPR_CAP,
-    minDpr: MIN_RENDER_DPR,
+    minDpr: deviceProfile?.minDpr ?? MIN_RENDER_DPR,
     isSoftwareGl,
+    isIntegratedGpu,
   });
   let activeDpr = getTargetDpr();
 
@@ -111,7 +146,7 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
-  renderer.setPixelRatio(isSoftwareGl ? activeDpr : Math.max(MIN_RENDER_DPR, Math.min(window.devicePixelRatio, 1.5)));
+  renderer.setPixelRatio(activeDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   if (container) {
     container.appendChild(renderer.domElement);
@@ -163,14 +198,19 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
   let cinemaOpticsPass = null;
   const opticsState = { focus: 16.5, aperture: 0, bloomStrength: 0.14, chromaAmount: 0, anamorphicAmount: 0, preludeBoost: 0 };
   const sceneStats = { calls: 0, triangles: 0, dpr: activeDpr, tierLabel: perfModeLabel };
-  const bloomScale = deviceProfile?.bloomResolutionScale ?? 0.35;
+  const bloomScale = isIntegratedGpu
+    ? Math.min(deviceProfile?.bloomResolutionScale ?? INTEGRATED_GPU_BLOOM_SCALE, INTEGRATED_GPU_BLOOM_SCALE)
+    : (deviceProfile?.bloomResolutionScale ?? 0.35);
 
   if (useComposer) {
     try {
       const w = Math.max(1, window.innerWidth);
       const h = Math.max(1, window.innerHeight);
-      const tierSamples = deviceProfile?.msaaSamples ?? 0;
-      const maxSamples = renderer.capabilities.isWebGL2 ? Math.min(tierSamples, renderer.capabilities.maxSamples || tierSamples) : 0;
+      const rawTierSamples = deviceProfile?.msaaSamples ?? 0;
+      const tierSamples = isIntegratedGpu ? 0 : rawTierSamples;
+      const maxSamples = (renderer.capabilities.isWebGL2 && tierSamples > 0)
+        ? Math.min(tierSamples, renderer.capabilities.maxSamples || tierSamples)
+        : 0;
 
       const rt = new THREE.WebGLRenderTarget(Math.floor(w * activeDpr), Math.floor(h * activeDpr), {
         type: THREE.HalfFloatType,
@@ -195,7 +235,7 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
 
       const bloomW = Math.max(1, Math.floor(w * activeDpr * bloomScale));
       const bloomH = Math.max(1, Math.floor(h * activeDpr * bloomScale));
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(bloomW, bloomH), 0.12, 0.12, 1.45);
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(bloomW, bloomH), 0.11, 0.28, 1.68);
       composer.addPass(bloomPass);
       bloomPass.setSize(bloomW, bloomH);
 

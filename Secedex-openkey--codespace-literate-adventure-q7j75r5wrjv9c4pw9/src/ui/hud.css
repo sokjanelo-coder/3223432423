@@ -755,3 +755,250 @@ body.intro-cinematic-active #top-right-controls {
     font-size: 10px;
   }
 }
+
+/* -------------------------------------------------------------------------
+ * МАЛЕНЬКАЯ КНОПКА С КЛЮЧОМ ДЛЯ ВСТАВКИ API-КЛЮЧА GOOGLE AI STUDIO LIVE API
+ * Доступна сразу при открытии сайта (включая вступительную сцену).
+ * ------------------------------------------------------------------------- */
+#api-key-widget {
+  position: fixed;
+  top: 10px;
+  left: 12px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  touch-action: manipulation;
+  transition: top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#api-key-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
+  cursor: pointer;
+  background: linear-gradient(180deg, rgba(16, 18, 38, 0.92), rgba(8, 10, 22, 0.96));
+  border: 1px solid rgba(56, 189, 248, 0.44);
+  color: #bae6fd;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 16px rgba(0, 0, 0, 0.55);
+  transition: border-color 0.2s ease, color 0.2s ease, transform 0.14s ease, box-shadow 0.2s ease;
+}
+
+#api-key-btn:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+#api-key-btn:active {
+  transform: translateY(1px);
+}
+
+#api-key-widget.has-key #api-key-btn {
+  border-color: rgba(52, 211, 153, 0.62);
+  color: #a7f3d0;
+}
+
+#api-key-widget.live-active #api-key-btn {
+  border-color: #34d399;
+  color: #ecfdf5;
+  box-shadow: 0 0 14px rgba(52, 211, 153, 0.45), 0 6px 16px rgba(0, 0, 0, 0.55);
+}
+
+#api-key-widget.has-error #api-key-btn {
+  border-color: #fb7185;
+  color: #fecdd3;
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.42), 0 6px 16px rgba(0, 0, 0, 0.55);
+}
+
+.api-key-icon {
+  flex-shrink: 0;
+}
+
+.api-key-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.85);
+}
+
+#api-key-widget.has-key .api-key-dot {
+  background: #34d399;
+  box-shadow: 0 0 7px rgba(52, 211, 153, 0.95);
+}
+
+#api-key-widget.has-error .api-key-dot {
+  background: #fb7185;
+  box-shadow: 0 0 7px rgba(251, 113, 133, 0.95);
+}
+
+#api-key-popover {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(312px, calc(100vw - 24px));
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(16, 18, 38, 0.97), rgba(8, 9, 22, 0.98));
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.14),
+    0 14px 32px rgba(0, 0, 0, 0.78);
+  flex-direction: column;
+  gap: 8px;
+}
+
+#api-key-widget.open #api-key-popover {
+  display: flex;
+}
+
+.api-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.api-key-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: #7dd3fc;
+}
+
+#api-key-close-btn {
+  background: rgba(30, 41, 59, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.api-key-input-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#api-key-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(5, 8, 20, 0.94);
+  border: 1px solid rgba(100, 116, 139, 0.48);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  touch-action: auto;
+}
+
+#api-key-input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+#api-key-vis-btn {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(24, 31, 54, 0.9);
+  border: 1px solid rgba(100, 116, 139, 0.42);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.api-key-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+#api-key-paste-btn,
+#api-key-clear-btn {
+  background: rgba(24, 31, 54, 0.9);
+  border: 1px solid rgba(100, 116, 139, 0.42);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 5px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+#api-key-paste-btn:hover,
+#api-key-clear-btn:hover {
+  border-color: rgba(125, 211, 252, 0.65);
+  color: #ffffff;
+}
+
+#api-key-save-btn {
+  flex: 1 1 auto;
+  background: linear-gradient(135deg, #0284c7, #6d28d9);
+  border: 1px solid rgba(186, 230, 253, 0.55);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 5px 11px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+#api-key-save-btn:hover {
+  filter: brightness(1.12);
+}
+
+.api-key-status {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #94a3b8;
+}
+
+.api-key-status.ok {
+  color: #6ee7b7;
+}
+
+.api-key-status.err {
+  color: #fda4af;
+}
+
+@media (max-width: 1120px) {
+  body:not(.intro-cinematic-active):not(.top-ruler-collapsed) #api-key-widget {
+    top: 62px;
+    left: 8px;
+  }
+}
+
+@media (max-width: 640px) {
+  #api-key-widget {
+    top: 8px;
+    left: 6px;
+  }
+  body:not(.intro-cinematic-active):not(.top-ruler-collapsed) #api-key-widget {
+    top: 76px;
+    left: 6px;
+  }
+  #api-key-btn {
+    width: 28px;
+    height: 26px;
+  }
+}

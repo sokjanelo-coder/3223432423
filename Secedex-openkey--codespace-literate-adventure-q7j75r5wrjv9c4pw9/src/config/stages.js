@@ -20,7 +20,7 @@ export const STAGES = {
 export const INTRO_TIME_SCALE = 1.2;
 
 export const STAGE_DURATIONS = {
-  logo_prelude: 19.0,
+  logo_prelude: 5.4,
   intro: Number((6.2 * INTRO_TIME_SCALE).toFixed(3)),
   contract_drop: 3.1,
   contract_brief: 3.4,
@@ -39,6 +39,7 @@ export const AUDIO_TRACKS = {
   scan: { id: 'scan', label: '02. Озвучка: Сканирование договора поставки', url: '' },
   transfer: { id: 'transfer', label: '03. Озвучка: Передача данных в сферу флагмана', url: '' },
   finale: { id: 'finale', label: '04. Озвучка: Вердикт ИИ и импульс к юристу', url: '' },
+  assistant_greet: { id: 'assistant_greet', label: '05. Помощник: «Обратитесь ко мне» (MP3)', url: '/assistant_greet.mp3' },
 };
 
 export const RULER_STEP_DEFINITIONS = [
@@ -54,9 +55,9 @@ export const RULER_STEP_DEFINITIONS = [
     id: 'delivery',
     num: '02',
     shortLabel: 'Подача',
-    title: '02. Материализация договора № 238',
+    title: '02. Подача и оцифровка договора № 238',
     stages: [STAGES.CONTRACT_DROP, STAGES.CONTRACT_BRIEF],
-    baseSummary: 'Сфера Флагмана фокусирует квантовую частицу в центре куба и раскрывает договор, а правая камера проецирует его реквизиты.',
+    baseSummary: 'Договор фронтально выходит из заднего тоннеля сквозь главное портальное окно, плавно оцифровывается, а правая камера проецирует его реквизиты.',
   },
   {
     id: 'scan',

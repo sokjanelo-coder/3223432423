@@ -1,5 +1,10 @@
 export const LOGO_ASSET_URL = '/assets/aistudio/SJmoFqjxktcBE2_s7xOueDeqy587oy99Ot1z7gbeKKnIrY2zsbBkL1zgb2IoWHCpMmqPzL6XRzkbhq-Kv8329mNh-1_1645ecf9.jpg';
 export const LOGO_PRELUDE_AUDIO_URL = '/audio.mp3';
+// Слот MP3-озвучки приветствия ИИ-помощника («Обратитесь ко мне»):
+// положите готовый файл /assistant_greet.mp3 в корень проекта рядом с audio.mp3
+// или загрузите его через 2D-панель «Озвучка» -> слот «Помощник».
+export const ASSISTANT_GREET_AUDIO_URL = '/assistant_greet.mp3';
+export const ASSISTANT_GREET_TEXT = 'Обратитесь ко мне';
 
 export const CAMERA_LIMITS = {
   minAzimuthAngle: -Infinity,
@@ -18,7 +23,7 @@ export const FLAGSHIP_RADIUS = 2.55;
 
 export const AGENT_SPECS = [
   {
-    pos: [-2.7, -1.78, 2.55],
+    pos: [-3.2, -1.35, 2.35],
     accent: 0xe2e8f0,
     secondary: 0x94a3b8,
     cowlColor: 0x161b24,
@@ -28,7 +33,7 @@ export const AGENT_SPECS = [
     label: 'АГЕНТ-01 // ПРАВА',
   },
   {
-    pos: [0.0, -1.88, 2.95],
+    pos: [0.0, -1.35, 2.95],
     accent: 0xd98245,
     secondary: 0x9e592d,
     cowlColor: 0x141110,
@@ -38,7 +43,7 @@ export const AGENT_SPECS = [
     label: 'АГЕНТ-02 // РИСКИ',
   },
   {
-    pos: [2.7, -1.78, 2.55],
+    pos: [3.2, -1.35, 2.35],
     accent: 0x4285f4,
     secondary: 0x8b5cf6,
     cowlColor: 0x1a2652,

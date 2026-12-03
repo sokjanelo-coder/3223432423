@@ -38,6 +38,46 @@
 </head>
 <body class="intro-cinematic-active" data-stage="logo_prelude" data-threats="0" data-audio-track="intro">
 
+<div id="api-key-widget">
+  <button
+    id="api-key-btn"
+    type="button"
+    aria-expanded="false"
+    aria-controls="api-key-popover"
+    title="Вставить API-ключ Google AI Studio"
+  >
+    <svg class="api-key-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+      <circle cx="7.5" cy="14.5" r="4.2" stroke="currentColor" stroke-width="2" />
+      <path d="M10.7 11.3L20 2m-3 3l2.6 2.6M14.2 7.8l2.4 2.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <span class="api-key-dot" id="api-key-dot" aria-hidden="true"></span>
+  </button>
+
+  <div id="api-key-popover" role="dialog" aria-label="Настройка API-ключа Google AI Studio">
+    <div class="api-key-head">
+      <span class="api-key-title">GOOGLE AI STUDIO • LIVE API</span>
+      <button id="api-key-close-btn" type="button" aria-label="Закрыть окно API-ключа">✕</button>
+    </div>
+    <div class="api-key-input-row">
+      <input
+        id="api-key-input"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Вставьте API-ключ (AIza...)"
+        aria-label="API-ключ Google AI Studio"
+      />
+      <button id="api-key-vis-btn" type="button" title="Показать или скрыть ключ" aria-label="Показать или скрыть ключ">👁</button>
+    </div>
+    <div class="api-key-actions">
+      <button id="api-key-paste-btn" type="button" title="Вставить из буфера обмена">Вставить</button>
+      <button id="api-key-clear-btn" type="button">Очистить</button>
+      <button id="api-key-save-btn" type="button">Сохранить</button>
+    </div>
+    <div id="api-key-status" class="api-key-status">Ключ не задан • хранится локально в браузере</div>
+  </div>
+</div>
+
 <nav id="stage-ruler-wrap" aria-label="Шкала этапов процесса">
   <div class="ruler-bar">
     <div class="ruler-steps-viewport">
@@ -132,6 +172,10 @@
         <div class="audio-slot" data-track-slot="finale">
           <span class="audio-slot-name" id="track-name-finale">04. Вердикт и финал (слот)</span>
           <label>Файл<input type="file" accept="audio/*" data-track-upload="finale" /></label>
+        </div>
+        <div class="audio-slot" data-track-slot="assistant_greet">
+          <span class="audio-slot-name" id="track-name-assistant_greet">05. Помощник: «Обратитесь ко мне» (MP3)</span>
+          <label>Файл<input type="file" accept="audio/*" data-track-upload="assistant_greet" /></label>
         </div>
       </div>
     </div>

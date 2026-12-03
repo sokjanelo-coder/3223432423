@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { configureCrispTexture, configureUiTextTexture, createLogoTextureAndFallback, heightCanvasToNormalTex } from '../core/textures.js';
+import { configureCrispTexture, configureDynamicTexture, configureUiTextTexture, createLogoTextureAndFallback, heightCanvasToNormalTex } from '../core/textures.js';
 import { prepareGeometry, mergePreparedGeometries, createChamferedBoxGeometry } from '../core/geometryMerge.js';
 import { createTunnelPulseLinesMat, createTunnelTickerMat, createSpaceFlightWarpMat, createVolumetricBeamMat, createSpatialCoordGridMat } from '../core/shaders.js';
 import { computeSpaceFlightMotion } from '../stages/timelineMath.js';
@@ -542,18 +542,9 @@ export function createBalancedSpace(scene, deviceProfileOrIsMobile, camera = nul
       _smoothCamVel.y += (_camVelLocal.y - _smoothCamVel.y) * (1 - Math.exp(-12.0 * safeDt));
       _smoothCamVel.z += (_camVelLocal.z - _smoothCamVel.z) * (1 - Math.exp(-12.0 * safeDt));
 
-      if (_flightState.opacity > 0.02) {
-        spaceFlightMesh.visible = true;
-        spaceFlightMat.uniforms.uTravel.value.x += _flightState.vx * safeDt * 0.55;
-        spaceFlightMat.uniforms.uTravel.value.y += _flightState.vy * safeDt * 0.55;
-        spaceFlightMat.uniforms.uTravel.value.z += _flightState.vz * safeDt * 0.55;
-        spaceFlightMat.uniforms.uStreakVec.value.set(_flightState.vx, _flightState.vy, _flightState.vz);
-        spaceFlightMat.uniforms.uOpacity.value = _flightState.opacity;
-        spaceFlightMat.uniforms.uStreakStretch.value = _flightState.stretch;
-      } else {
-        spaceFlightMesh.visible = false;
-        spaceFlightMat.uniforms.uOpacity.value = 0;
-      }
+      // Искры/блики звёздного перелёта при движении камеры и первом полёте к SECUDEX временно отключены
+      spaceFlightMesh.visible = false;
+      spaceFlightMat.uniforms.uOpacity.value = 0;
     }
   }
 
@@ -1035,6 +1026,23 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   sDarkParts.push(prepareGeometry(pedLatheGeo));
   pedLatheGeo.dispose();
 
+  // Твёрдый металлический цилиндр-опора под пьедесталом весов до крыши куба (влит в sDarkParts/sTiParts — 0 новых draw calls)
+  const supportColGeo = new THREE.CylinderGeometry(0.24, 0.30, 0.94, 24);
+  sDarkParts.push(prepareGeometry(supportColGeo, _sm.makeTranslation(0, -0.90, 0)));
+  supportColGeo.dispose();
+
+  const supportTopFlangeGeo = new THREE.CylinderGeometry(0.46, 0.32, 0.08, 24);
+  sTiParts.push(prepareGeometry(supportTopFlangeGeo, _sm.makeTranslation(0, -0.48, 0)));
+  supportTopFlangeGeo.dispose();
+
+  const supportMidCollarGeo = new THREE.CylinderGeometry(0.31, 0.31, 0.07, 24);
+  sTiParts.push(prepareGeometry(supportMidCollarGeo, _sm.makeTranslation(0, -0.88, 0)));
+  supportMidCollarGeo.dispose();
+
+  const supportBaseFlangeGeo = new THREE.CylinderGeometry(0.42, 0.50, 0.09, 24);
+  sTiParts.push(prepareGeometry(supportBaseFlangeGeo, _sm.makeTranslation(0, -1.325, 0)));
+  supportBaseFlangeGeo.dispose();
+
   [[-0.36, 0.51, 0.015], [-0.28, 0.33, 0.014], [-0.04, 0.115, 0.012], [0.18, 0.115, 0.012], [0.35, 0.135, 0.014]].forEach(([ry, rad, tube]) => {
     const ringGeo = new THREE.TorusGeometry(rad, tube, 10, 32);
     ringGeo.rotateX(Math.PI / 2);
@@ -1154,8 +1162,8 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   headerCanvas.height = 160;
   const headerCtx = headerCanvas.getContext('2d');
   const headerTex = new THREE.CanvasTexture(headerCanvas);
-  // Мипмапы на маленьких холстах весов (перерисовка не чаще раза в 140 мс): надписи не рябят при уменьшении
-  configureCrispTexture(headerTex, maxAnisotropy, true);
+  // Динамическое табло весов перерисовывается на переходах стадий и наклоне: без mipmap-перегенерации (0 лагов на Intel UHD)
+  configureDynamicTexture(headerTex, maxAnisotropy, true);
   const balanceHeaderMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(isMobile ? 2.15 : 2.52, isMobile ? 0.54 : 0.62),
     new THREE.MeshBasicMaterial({ map: headerTex, transparent: true, depthWrite: false, toneMapped: false, fog: false })
@@ -1242,7 +1250,7 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   supCanvas.width = 512; supCanvas.height = 150;
   const supCtx = supCanvas.getContext('2d');
   const supTex = new THREE.CanvasTexture(supCanvas);
-  configureCrispTexture(supTex, maxAnisotropy, true);
+  configureDynamicTexture(supTex, maxAnisotropy, true);
   const supLabelMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(isMobile ? 1.24 : 1.44, isMobile ? 0.36 : 0.42),
     new THREE.MeshBasicMaterial({ map: supTex, transparent: true, depthWrite: false, toneMapped: false, fog: false })
@@ -1258,7 +1266,7 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   cliCanvas.width = 512; cliCanvas.height = 150;
   const cliCtx = cliCanvas.getContext('2d');
   const cliTex = new THREE.CanvasTexture(cliCanvas);
-  configureCrispTexture(cliTex, maxAnisotropy, true);
+  configureDynamicTexture(cliTex, maxAnisotropy, true);
   const cliLabelMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(isMobile ? 1.24 : 1.44, isMobile ? 0.36 : 0.42),
     new THREE.MeshBasicMaterial({ map: cliTex, transparent: true, depthWrite: false, toneMapped: false, fog: false })
@@ -1499,7 +1507,7 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
       const targetOffsetZ = flagshipPosVec.z - baseAnchor.z;
       scalesGroup.position.set(
         targetOffsetX * abEase,
-        targetOffsetY * abEase + Math.sin(t * 2.2) * 0.03 * (1 - abEase),
+        targetOffsetY * abEase,
         targetOffsetZ * abEase
       );
       const sScale = Math.max(0.05, balanceState.scalesReveal * (1 - abEase * 0.86));
@@ -1513,12 +1521,9 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
       const sinT = Math.sin(tilt);
       const endX = armHalf * cosT;
       const endY = armHalf * sinT;
-      // Положительный rotation.z опускает левый край (-armHalf) вниз; мягкое живое покачивание чаш
+      // Положительный rotation.z опускает левый край (-armHalf) вниз
       supplierPanGroup.position.set(-endX, 0.44 - endY, 0.04);
       clientPanGroup.position.set(endX, 0.44 + endY, 0.04);
-      const sway = Math.sin(t * 2.4) * 0.022 * (1 - abEase);
-      supplierPanGroup.rotation.z = sway;
-      clientPanGroup.rotation.z = -sway * 0.85;
 
       const wCount = balanceState.activeWeightsCount || 0;
       for (let i = 0; i < weightMeshes.length; i++) {
@@ -1617,7 +1622,7 @@ function createTunnelArmorMaps(maxAnisotropy) {
 
       bumpCtx.fillStyle = isAlt ? '#dedede' : '#b8b8b8';
       bumpCtx.fillRect(px + pad + 4, py + pad + 4, cw - pad * 2 - 8, ch - pad * 2 - 8);
-      roughCtx.fillStyle = isAlt ? '#363636' : '#6c6c6c';
+      roughCtx.fillStyle = isAlt ? '#686868' : '#888888';
       roughCtx.fillRect(px + pad + 4, py + pad + 4, cw - pad * 2 - 8, ch - pad * 2 - 8);
 
       // Глубокая ниша техно-жалюзи и силовые рёбра
@@ -1629,7 +1634,7 @@ function createTunnelArmorMaps(maxAnisotropy) {
       colCtx.fillRect(innerX, innerY, innerW, innerH);
       bumpCtx.fillStyle = '#242424';
       bumpCtx.fillRect(innerX, innerY, innerW, innerH);
-      roughCtx.fillStyle = '#888888';
+      roughCtx.fillStyle = '#909090';
       roughCtx.fillRect(innerX, innerY, innerW, innerH);
 
       for (let lv = 0; lv < 4; lv++) {
@@ -1640,7 +1645,7 @@ function createTunnelArmorMaps(maxAnisotropy) {
         colCtx.fillRect(innerX + 14, ly, innerW - 28, 3);
         bumpCtx.fillStyle = '#eaeaea';
         bumpCtx.fillRect(innerX + 14, ly, innerW - 28, 12);
-        roughCtx.fillStyle = '#2c2c2c';
+        roughCtx.fillStyle = '#5c5c5c';
         roughCtx.fillRect(innerX + 14, ly, innerW - 28, 12);
       }
 
@@ -1690,7 +1695,7 @@ function createTunnelArmorMaps(maxAnisotropy) {
   colorTex.repeat.set(repeatX, repeatZ);
   configureCrispTexture(colorTex, maxAnisotropy, true);
 
-  const normalTex = heightCanvasToNormalTex(bumpC, 5.4, repeatX, repeatZ, maxAnisotropy);
+  const normalTex = heightCanvasToNormalTex(bumpC, 2.4, repeatX, repeatZ, maxAnisotropy);
 
   const roughTex = new THREE.CanvasTexture(roughC);
   roughTex.wrapS = roughTex.wrapT = THREE.RepeatWrapping;
@@ -1718,13 +1723,14 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
     color: 0xf1f5f9,
     map: armorMaps.colorTex,
     normalMap: armorMaps.normalTex,
-    normalScale: new THREE.Vector2(3.4, 3.4),
+    normalScale: new THREE.Vector2(1.20, 1.20),
     roughnessMap: armorMaps.roughTex,
-    roughness: 0.30,
+    roughness: 0.42,
     metalness: 0.78,
+    envMapIntensity: 1.35,
     emissive: 0xffffff,
     emissiveMap: armorMaps.emissiveTex,
-    emissiveIntensity: 0.92,
+    emissiveIntensity: 0.78,
   });
 
   const _m = new THREE.Matrix4();
@@ -1742,18 +1748,19 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
   }
 
   // Объединённая рельефная НАРУЖНАЯ обшивка + продольные рёбра жёсткости + наружные кассеты на 4 стенах (1 draw call)
+  // Зазор 4.5 см относительно внутреннего короба исключает z-fighting по всей 96-метровой длине туннеля при зуме.
   const outerHalf = tunnelSpan / 2;
   const wallPanelGeo = new THREE.PlaneGeometry(tunnelSpan, tunnelLen);
   const wallLongRibGeo = new THREE.BoxGeometry(0.18, 0.14, tunnelLen - 2);
   const armorWallGeos = [
     // Верхняя наружная грань (+Y)
-    buildTransformedGeo(wallPanelGeo, 0, outerHalf + 0.006, -tunnelLen / 2 - 0.08, -Math.PI / 2, 0, 0),
+    buildTransformedGeo(wallPanelGeo, 0, outerHalf + 0.025, -tunnelLen / 2 - 0.08, -Math.PI / 2, 0, 0),
     // Нижняя наружная грань (-Y)
-    buildTransformedGeo(wallPanelGeo, 0, -outerHalf - 0.006, -tunnelLen / 2 - 0.08, Math.PI / 2, 0, 0),
+    buildTransformedGeo(wallPanelGeo, 0, -outerHalf - 0.025, -tunnelLen / 2 - 0.08, Math.PI / 2, 0, 0),
     // Левая наружная стена (-X)
-    buildTransformedGeo(wallPanelGeo, -outerHalf - 0.006, 0, -tunnelLen / 2 - 0.08, 0, -Math.PI / 2, 0),
+    buildTransformedGeo(wallPanelGeo, -outerHalf - 0.025, 0, -tunnelLen / 2 - 0.08, 0, -Math.PI / 2, 0),
     // Правая наружная стена (+X)
-    buildTransformedGeo(wallPanelGeo, outerHalf + 0.006, 0, -tunnelLen / 2 - 0.08, 0, Math.PI / 2, 0),
+    buildTransformedGeo(wallPanelGeo, outerHalf + 0.025, 0, -tunnelLen / 2 - 0.08, 0, Math.PI / 2, 0),
   ];
   [-1.08, 1.08].forEach((offset) => {
     armorWallGeos.push(
@@ -1766,7 +1773,7 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
   // Наружные объёмные броне-кассеты со скошенными гранями вдоль боковых стен и крыши туннеля
   const outerCassetteGeo = createChamferedBoxGeometry(0.18, 0.86, 2.6, { corner: 0.05, edge: 0.032 });
   const outerRoofPodGeo = createChamferedBoxGeometry(1.18, 0.18, 2.8, { corner: 0.16, edge: 0.032 });
-  [-5.0, -11.8, -22.0, -36.5, -56.0].forEach((cz) => {
+  [-5.0, -13.0, -25.0].forEach((cz) => {
     armorWallGeos.push(
       buildTransformedGeo(outerCassetteGeo, -outerHalf - 0.08, -0.58, cz),
       buildTransformedGeo(outerCassetteGeo, outerHalf + 0.08, -0.58, cz),
@@ -1783,18 +1790,18 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
   const outerRailOffset = outerHalf + 0.09;
   const tunnelRailGeo = new THREE.BoxGeometry(0.065, 0.065, tunnelLen - 2);
   const tunnelRailMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 });
-  const conduitGeo = new THREE.CylinderGeometry(0.095, 0.095, tunnelLen - 2, 8);
+  const conduitGeo = new THREE.CylinderGeometry(0.095, 0.095, tunnelLen - 2, 6);
   conduitGeo.rotateX(Math.PI / 2);
 
   const railGeos = [];
-  const hBoxGeo = new THREE.BoxGeometry(tunnelSpan, tunnelWallThick, tunnelLen);
+  const hBoxGeo = new THREE.BoxGeometry(tunnelSpan - 0.04, tunnelWallThick, tunnelLen);
   const vBoxGeo = new THREE.BoxGeometry(tunnelWallThick, innerSpan, tunnelLen);
   const tickerBezelGeo = createChamferedBoxGeometry(0.11, 0.08, 48, { corner: 0.025, edge: 0.015 });
   const armorStructGeos = [
-    buildTransformedGeo(hBoxGeo, 0, outerHalf - tunnelWallThick / 2, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
-    buildTransformedGeo(hBoxGeo, 0, -outerHalf + tunnelWallThick / 2, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
-    buildTransformedGeo(vBoxGeo, -outerHalf + tunnelWallThick / 2, 0, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
-    buildTransformedGeo(vBoxGeo, outerHalf - tunnelWallThick / 2, 0, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
+    buildTransformedGeo(hBoxGeo, 0, outerHalf - 0.02 - tunnelWallThick / 2, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
+    buildTransformedGeo(hBoxGeo, 0, -outerHalf + 0.02 + tunnelWallThick / 2, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
+    buildTransformedGeo(vBoxGeo, -outerHalf + 0.02 + tunnelWallThick / 2, 0, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
+    buildTransformedGeo(vBoxGeo, outerHalf - 0.02 - tunnelWallThick / 2, 0, -tunnelLen / 2 - 0.08, 0, 0, 0, 'XYZ', 0x0b1222),
     // Наружные рельефные 3D-направляющие цифровых табло бегущей строки вынесены поверх шпангоутов
     buildTransformedGeo(tickerBezelGeo, -outerHalf - 0.24, 0.72, -24.4, 0, 0, 0, 'XYZ', 0x1e2c4d),
     buildTransformedGeo(tickerBezelGeo, -outerHalf - 0.24, 0.00, -24.4, 0, 0, 0, 'XYZ', 0x1e2c4d),
@@ -1814,7 +1821,7 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
 
   // Наружный рельеф туннеля подсвечивается студийным PMREM и собственной эмиссией без лишних PointLight на всю сцену
 
-  const ringSteps = [-1.4, -3.5, -6.2, -9.6, -13.8, -19.0, -25.2, -32.6, -41.2, -51.0, -62.0, -74.0, -86.0, -95.0];
+  const ringSteps = [-1.6, -4.4, -8.4, -14.0, -21.5, -31.0, -43.0, -58.0];
   const outerFrameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(tunnelSpan + 0.28, tunnelSpan + 0.28, 0.36));
   const frameBasePos = outerFrameGeo.getAttribute('position').array;
   const vertsPerRing = outerFrameGeo.getAttribute('position').count;
@@ -1824,7 +1831,6 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
   const outerRibTopGeo = new THREE.BoxGeometry(tunnelSpan + 0.36, 0.24, 0.42);
   const outerRibSideGeo = new THREE.BoxGeometry(0.24, tunnelSpan + 0.36, 0.42);
   const outerCornerButtressGeo = new THREE.BoxGeometry(0.62, 0.22, 0.36);
-  const outerFinGeo = new THREE.BoxGeometry(0.24, 0.36, 0.34);
 
   ringSteps.forEach((rz, idx) => {
     const parity = idx % 2 === 0 ? 0.0 : 1.0;
@@ -1841,23 +1847,22 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
       buildTransformedGeo(outerRibTopGeo, 0, outerHalf + 0.12, rz, 0, 0, 0, 'XYZ', 0x1e2e4f),
       buildTransformedGeo(outerRibTopGeo, 0, -outerHalf - 0.12, rz, 0, 0, 0, 'XYZ', 0x1e2e4f),
       buildTransformedGeo(outerRibSideGeo, -outerHalf - 0.12, 0, rz, 0, 0, 0, 'XYZ', 0x1e2e4f),
-      buildTransformedGeo(outerRibSideGeo, outerHalf + 0.12, 0, rz, 0, 0, 0, 'XYZ', 0x1e2e4f),
-      // Наружные диагональные косынки и силовые рёбра-плавники снаружи корпуса
-      buildTransformedGeo(outerCornerButtressGeo, -outerHalf - 0.04, outerHalf + 0.04, rz, 0, 0, -Math.PI / 4, 'XYZ', 0x2b3e68),
-      buildTransformedGeo(outerCornerButtressGeo, outerHalf + 0.04, outerHalf + 0.04, rz, 0, 0, Math.PI / 4, 'XYZ', 0x2b3e68),
-      buildTransformedGeo(outerCornerButtressGeo, -outerHalf - 0.04, -outerHalf - 0.04, rz, 0, 0, Math.PI / 4, 'XYZ', 0x2b3e68),
-      buildTransformedGeo(outerCornerButtressGeo, outerHalf + 0.04, -outerHalf - 0.04, rz, 0, 0, -Math.PI / 4, 'XYZ', 0x2b3e68),
-      buildTransformedGeo(outerFinGeo, -0.78, outerHalf + 0.24, rz, 0, 0, 0, 'XYZ', 0x334770),
-      buildTransformedGeo(outerFinGeo, 0.78, outerHalf + 0.24, rz, 0, 0, 0, 'XYZ', 0x334770),
-      buildTransformedGeo(outerFinGeo, -outerHalf - 0.24, -0.76, rz, 0, 0, Math.PI / 2, 'XYZ', 0x334770),
-      buildTransformedGeo(outerFinGeo, outerHalf + 0.24, -0.76, rz, 0, 0, Math.PI / 2, 'XYZ', 0x334770)
+      buildTransformedGeo(outerRibSideGeo, outerHalf + 0.12, 0, rz, 0, 0, 0, 'XYZ', 0x1e2e4f)
     );
+    if (idx < 4) {
+      armorStructGeos.push(
+        // Наружные диагональные косынки только на ближних 4 шпангоутах (без субпиксельной мелочи вдали)
+        buildTransformedGeo(outerCornerButtressGeo, -outerHalf - 0.04, outerHalf + 0.04, rz, 0, 0, -Math.PI / 4, 'XYZ', 0x2b3e68),
+        buildTransformedGeo(outerCornerButtressGeo, outerHalf + 0.04, outerHalf + 0.04, rz, 0, 0, Math.PI / 4, 'XYZ', 0x2b3e68),
+        buildTransformedGeo(outerCornerButtressGeo, -outerHalf - 0.04, -outerHalf - 0.04, rz, 0, 0, Math.PI / 4, 'XYZ', 0x2b3e68),
+        buildTransformedGeo(outerCornerButtressGeo, outerHalf + 0.04, -outerHalf - 0.04, rz, 0, 0, -Math.PI / 4, 'XYZ', 0x2b3e68)
+      );
+    }
   });
   outerFrameGeo.dispose();
   outerRibTopGeo.dispose();
   outerRibSideGeo.dispose();
   outerCornerButtressGeo.dispose();
-  outerFinGeo.dispose();
 
   const tunnelEndCapGeo = new THREE.PlaneGeometry(tunnelSpan, tunnelSpan);
   armorStructGeos.push(
@@ -1867,12 +1872,14 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
 
   rearTunnelGroup.add(new THREE.Mesh(mergePreparedGeometries(armorStructGeos), cyberArmorMat));
 
-  // Все 14 наружных колец импульсов объединены в 1 LineSegments draw call на GPU-шейдере
+  // Кольца импульсов скрыты в спокойных стадиях, чтобы не давать муар сквозь полупрозрачный портал
   const pulseLinesGeo = new THREE.BufferGeometry();
   pulseLinesGeo.setAttribute('position', new THREE.BufferAttribute(mergedLinePos, 3));
   pulseLinesGeo.setAttribute('aRingParity', new THREE.BufferAttribute(mergedLineParity, 1));
   const pulseLinesMat = createTunnelPulseLinesMat(tunnelLen);
-  rearTunnelGroup.add(new THREE.LineSegments(pulseLinesGeo, pulseLinesMat));
+  const pulseLinesMesh = new THREE.LineSegments(pulseLinesGeo, pulseLinesMat);
+  pulseLinesMesh.visible = false;
+  rearTunnelGroup.add(pulseLinesMesh);
 
   // Цифровая бегущая строка СНАРУЖИ туннеля вдаль (1 texture + 1 merged mesh = 1 draw call)
   const tickerCanvas = document.createElement('canvas');
@@ -1952,12 +1959,17 @@ export function createRearTunnel(cyberArmorMat, maxAnisotropy = 4) {
   rearTunnelGroup.add(new THREE.Mesh(tickerMergedGeo, tickerMat));
 
   function updateTunnel(t, pulseSpeed = 1.6, activityBoost = 1.0) {
+    const isActive = activityBoost > 1.04;
+    const calmScale = isActive ? activityBoost : 0.68;
     armorMaps.emissiveTex.offset.y = -(t * 0.14 * pulseSpeed) % 1;
-    tunnelArmorMat.emissiveIntensity = (1.02 + 0.28 * Math.sin(t * 2.2)) * activityBoost;
-    tunnelRailMat.opacity = Math.min(0.95, (0.62 + 0.18 * Math.sin(t * 2.6)) * activityBoost);
-    pulseLinesMat.uniforms.uTime.value = t;
-    pulseLinesMat.uniforms.uPulseSpeed.value = pulseSpeed;
-    pulseLinesMat.uniforms.uBoost.value = activityBoost;
+    tunnelArmorMat.emissiveIntensity = (1.02 + 0.28 * Math.sin(t * 2.2)) * calmScale;
+    tunnelRailMat.opacity = Math.min(0.95, (0.62 + 0.18 * Math.sin(t * 2.6)) * calmScale);
+    pulseLinesMesh.visible = isActive;
+    if (isActive) {
+      pulseLinesMat.uniforms.uTime.value = t;
+      pulseLinesMat.uniforms.uPulseSpeed.value = pulseSpeed;
+      pulseLinesMat.uniforms.uBoost.value = activityBoost;
+    }
     tickerMat.uniforms.uScroll.value = (t * 0.38 * pulseSpeed) % 1000;
     tickerMat.uniforms.uBoost.value = activityBoost;
   }

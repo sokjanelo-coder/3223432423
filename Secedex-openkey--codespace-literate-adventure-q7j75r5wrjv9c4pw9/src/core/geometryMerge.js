@@ -33,7 +33,7 @@ const MICRO_BEVEL_LIMIT = 0.03;
 const MICRO_BEVEL_DETAIL = 0.75;
 
 export function createChamferedBoxGeometry(width, height, depth, options = {}) {
-  const { corner = null } = options;
+  const { corner = null, fitUv = false, uvTileSize = 4.2 } = options;
   let { edge = null } = options;
   if (_geometryDetail < MICRO_BEVEL_DETAIL && edge !== null && edge <= MICRO_BEVEL_LIMIT) {
     // edge = 0 -> внешние габариты сохраняются (без фаски коробка не «худеет»), но -32 треугольника на деталь
@@ -64,13 +64,74 @@ export function createChamferedBoxGeometry(width, height, depth, options = {}) {
 
   geo.computeVertexNormals();
 
-  // Triplanar normalized UVs in [0..1] so procedural armor/metal textures map cleanly on all faces & 45° chamfers
   const pos = geo.getAttribute('position');
   const norm = geo.getAttribute('normal');
+
+  // Плавный фрезерованный профиль нормалей ТОЛЬКО на фасках (основные плоские грани остаются 100% плоскими)
+  if (profile.edge > 0.0005 || profile.corner > 0.0005) {
+    const vertUniqueNormals = new Map();
+    for (let i = 0; i < pos.count; i++) {
+      const vx = Math.round(pos.getX(i) * 1000);
+      const vy = Math.round(pos.getY(i) * 1000);
+      const vz = Math.round(pos.getZ(i) * 1000);
+      const vKey = vx * 73856093 ^ vy * 19349663 ^ vz * 83492791;
+      const nx = norm.getX(i);
+      const ny = norm.getY(i);
+      const nz = norm.getZ(i);
+      const nKey = ((Math.round(nx * 100) + 128) << 16) | ((Math.round(ny * 100) + 128) << 8) | (Math.round(nz * 100) + 128);
+      let bucket = vertUniqueNormals.get(vKey);
+      if (!bucket) {
+        bucket = new Map();
+        vertUniqueNormals.set(vKey, bucket);
+      }
+      if (!bucket.has(nKey)) {
+        bucket.set(nKey, [nx, ny, nz]);
+      }
+    }
+
+    for (let i = 0; i < pos.count; i++) {
+      const fnx = norm.getX(i);
+      const fny = norm.getY(i);
+      const fnz = norm.getZ(i);
+      if (Math.max(Math.abs(fnx), Math.abs(fny), Math.abs(fnz)) > 0.96) continue;
+
+      const vx = Math.round(pos.getX(i) * 1000);
+      const vy = Math.round(pos.getY(i) * 1000);
+      const vz = Math.round(pos.getZ(i) * 1000);
+      const bucket = vertUniqueNormals.get(vx * 73856093 ^ vy * 19349663 ^ vz * 83492791);
+      if (!bucket || bucket.size <= 1) continue;
+
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const [nx, ny, nz] of bucket.values()) {
+        if (fnx * nx + fny * ny + fnz * nz > 0.55) {
+          sx += nx;
+          sy += ny;
+          sz += nz;
+        }
+      }
+      const sLen = Math.hypot(sx, sy, sz);
+      if (sLen > 1e-5) {
+        sx /= sLen;
+        sy /= sLen;
+        sz /= sLen;
+        const mx = fnx * 0.42 + sx * 0.58;
+        const my = fny * 0.42 + sy * 0.58;
+        const mz = fnz * 0.42 + sz * 0.58;
+        const mLen = Math.hypot(mx, my, mz) || 1;
+        norm.setXYZ(i, mx / mLen, my / mLen, mz / mLen);
+      }
+    }
+    norm.needsUpdate = true;
+  }
+
+  // Пропорциональная трипланарная развёртка крупными архитектурными плитами (4.2 м без мелкой ряби и сплющивания)
   const uvArr = new Float32Array(pos.count * 2);
-  const invW = 1 / Math.max(0.001, width);
-  const invH = 1 / Math.max(0.001, height);
-  const invD = 1 / Math.max(0.001, depth);
+  const invTile = 1 / Math.max(0.1, uvTileSize);
+  const invW = fitUv ? 1 / Math.max(0.001, width) : invTile;
+  const invH = fitUv ? 1 / Math.max(0.001, height) : invTile;
+  const invD = fitUv ? 1 / Math.max(0.001, depth) : invTile;
 
   for (let i = 0; i < pos.count; i++) {
     const px = pos.getX(i);
@@ -92,8 +153,13 @@ export function createChamferedBoxGeometry(width, height, depth, options = {}) {
       u = px * invW + 0.5;
       v = py * invH + 0.5;
     }
-    uvArr[i * 2] = Math.min(1, Math.max(0, u));
-    uvArr[i * 2 + 1] = Math.min(1, Math.max(0, v));
+    if (fitUv) {
+      uvArr[i * 2] = Math.min(1, Math.max(0, u));
+      uvArr[i * 2 + 1] = Math.min(1, Math.max(0, v));
+    } else {
+      uvArr[i * 2] = u;
+      uvArr[i * 2 + 1] = v;
+    }
   }
   geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
   geo.computeBoundingSphere();

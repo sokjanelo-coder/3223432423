@@ -3,9 +3,14 @@ import { CONTRACT_PAGES } from '../config/contractData.js';
 import { configureCrispTexture, createBeamFalloffTex, createCloudOrbTex, createScanGlowTex } from '../core/textures.js';
 import { prepareGeometry, mergePreparedGeometries, createChamferedBoxGeometry } from '../core/geometryMerge.js';
 import { createGpuCloudMat, createVolumetricBeamMat } from '../core/shaders.js';
-import { getPagePairIndices } from '../stages/timelineMath.js';
+import {
+  getPagePairIndices,
+  CONTRACT_TUNNEL_START_Z,
+  CONTRACT_PORTAL_Z,
+  CONTRACT_TARGET_Z,
+} from '../stages/timelineMath.js';
 
-function createPageEdgesTex() {
+function createPageEdgesTex(maxAnisotropy = 4) {
   const c = document.createElement('canvas');
   c.width = 96;
   c.height = 128;
@@ -17,9 +22,8 @@ function createPageEdgesTex() {
     ctx.fillRect(x, 0, 1.6, 128);
   }
   const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
+  return configureCrispTexture(tex, maxAnisotropy, true);
 }
 
 function renderContractPageTexture(pageData, totalPages, maxAnisotropy, lightTextures = false) {
@@ -245,7 +249,7 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
   contractPivot.visible = false;
   scene.add(contractPivot);
 
-  const pageEdgesTex = createPageEdgesTex();
+  const pageEdgesTex = createPageEdgesTex(maxAnisotropy);
 
   // Предварительная генерация и кэш текстур всех 5 листов договора (без задержек при перелистывании и без пустого белого листа)
   const pageTextures = CONTRACT_PAGES.map(page =>
@@ -277,26 +281,59 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
   });
   pageMat.onBeforeCompile = (shader) => {
     shader.uniforms.uReveal = { value: 1.0 };
+    shader.uniforms.uDigitizeProgress = { value: 0.0 };
+    shader.uniforms.uDigitizeIntensity = { value: 0.0 };
+    shader.uniforms.uDigitizeTime = { value: 0.0 };
     pageMat.userData.shader = shader;
     shader.vertexShader = 'varying vec2 vRevealUv;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
       '#include <begin_vertex>\nvRevealUv = uv;\n'
     );
-    shader.fragmentShader = 'uniform float uReveal;\nvarying vec2 vRevealUv;\n' + shader.fragmentShader.replace(
-      '#include <dithering_fragment>',
-      `
-      if (uReveal < 0.995) {
-        float distEdge = abs(vRevealUv.y - 0.5) * 1.45 + abs(vRevealUv.x - 0.5) * 0.65;
-        float thresh = uReveal * 1.18;
-        if (distEdge > thresh) discard;
-        float edgeGlow = smoothstep(thresh - 0.09, thresh, distEdge);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.28, 0.88, 1.0), edgeGlow * 0.92);
-      }
-      #include <dithering_fragment>
-      `
-    );
+    shader.fragmentShader =
+      'uniform float uReveal;\nuniform float uDigitizeProgress;\nuniform float uDigitizeIntensity;\nuniform float uDigitizeTime;\nvarying vec2 vRevealUv;\n'
+      + shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `
+        if (uReveal < 0.995) {
+          float distEdge = abs(vRevealUv.y - 0.5) * 1.45 + abs(vRevealUv.x - 0.5) * 0.65;
+          float thresh = uReveal * 1.18;
+          if (distEdge > thresh) discard;
+          float edgeGlow = smoothstep(thresh - 0.09, thresh, distEdge);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.28, 0.88, 1.0), edgeGlow * 0.92);
+        }
+        if (uDigitizeIntensity > 0.004) {
+          float sweepCoord = 1.0 - vRevealUv.y;
+          float front = mix(-0.18, 1.18, uDigitizeProgress);
+          float dFront = sweepCoord - front;
+          float scanBand = exp(-pow(dFront * 11.5, 2.0));
+          float trailMask = smoothstep(-0.40, -0.02, dFront) * (1.0 - smoothstep(0.0, 0.14, dFront));
+
+          vec2 cellUv = fract(vRevealUv * vec2(26.0, 38.0));
+          float gridX = 1.0 - smoothstep(0.04, 0.12, min(cellUv.x, 1.0 - cellUv.x));
+          float gridY = 1.0 - smoothstep(0.04, 0.12, min(cellUv.y, 1.0 - cellUv.y));
+          float cyberGrid = max(gridX, gridY);
+
+          vec2 cellId = floor(vRevealUv * vec2(26.0, 38.0));
+          float cellPulse = fract(sin(dot(cellId, vec2(127.1, 311.7)) + floor(uDigitizeTime * 10.0) * 0.37) * 43758.5453);
+          float dataBit = step(0.84, cellPulse) * trailMask;
+
+          float rimDist = min(min(vRevealUv.x, 1.0 - vRevealUv.x), min(vRevealUv.y, 1.0 - vRevealUv.y));
+          float pageRim = (1.0 - smoothstep(0.0, 0.032, rimDist)) * uDigitizeIntensity;
+
+          float preMask = smoothstep(-0.06, 0.08, dFront) * uDigitizeIntensity;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.76, 0.88, 1.02), preMask * 0.42);
+
+          vec3 cyanDigital = vec3(0.18, 0.84, 1.0);
+          vec3 whiteCore = vec3(0.88, 0.98, 1.0);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, cyanDigital, clamp((cyberGrid * 0.52 * trailMask + pageRim * 0.65) * uDigitizeIntensity, 0.0, 0.82));
+          gl_FragColor.rgb += cyanDigital * (dataBit * 0.55 + scanBand * 0.62) * uDigitizeIntensity;
+          gl_FragColor.rgb += whiteCore * (scanBand * scanBand * 0.52) * uDigitizeIntensity;
+        }
+        #include <dithering_fragment>
+        `
+      );
   };
-  pageMat.customProgramCacheKey = () => 'secudex-contract-page-reveal';
+  pageMat.customProgramCacheKey = () => 'secudex-contract-page-reveal-digitize-v2';
   const pageMesh = new THREE.Mesh(pageGeo, pageMat);
   pageMesh.position.z = 0.062;
   contractPivot.add(pageMesh);
@@ -317,7 +354,7 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
     color: 0xdad2c0, map: pageEdgesTex, emissive: 0xd8d0be, emissiveIntensity: 0.06,
   });
   const stackBlock = new THREE.Mesh(
-    createChamferedBoxGeometry(2.26, 3.20, 0.20, { corner: 0.035, edge: 0.016 }),
+    createChamferedBoxGeometry(2.26, 3.20, 0.20, { corner: 0.035, edge: 0.016, fitUv: true }),
     stackEdgeMat
   );
   stackBlock.position.set(0.02, -0.015, -0.06);
@@ -376,7 +413,7 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
   mergedClampGeo.setAttribute('aClampGlow', new THREE.BufferAttribute(combinedGlowAttr, 1));
 
   const clampMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 0.16, metalness: 0.94,
+    color: 0xffffff, vertexColors: true, roughness: 0.28, metalness: 0.90,
   });
   clampMat.onBeforeCompile = (shader) => {
     shader.vertexShader = 'attribute float aClampGlow;\nvarying float vClampGlow;\n' + shader.vertexShader.replace(
@@ -385,7 +422,7 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
     );
     shader.fragmentShader = 'varying float vClampGlow;\n' + shader.fragmentShader.replace(
       '#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(0.024, 0.714, 0.831) * (1.65 * vClampGlow);\n'
+      '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(0.024, 0.714, 0.831) * (1.25 * vClampGlow);\n'
     );
   };
   const clampClip = new THREE.Mesh(mergedClampGeo, clampMat);
@@ -693,10 +730,178 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
   disintegrateCloud.visible = false;
   scene.add(disintegrateCloud);
 
+  // Портальная мембрана оцифровки в главном окне тоннеля (активируется при фронтальном проходе договора)
+  const portalDigitizeGroup = new THREE.Group();
+  portalDigitizeGroup.name = 'ContractPortalDigitize';
+  portalDigitizeGroup.position.set(0, 0.1, CONTRACT_PORTAL_Z);
+  portalDigitizeGroup.visible = false;
+
+  const portalCurtainMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uEnergy: { value: 0 },
+      uProgress: { value: 0 },
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uEnergy;
+      uniform float uProgress;
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        if (uEnergy < 0.005) discard;
+        vec2 p = vUv - 0.5;
+        // Прямоугольный контур проходящего договора (2.26 x 3.20 в окне 3.52 x 3.52)
+        vec2 halfDoc = vec2(0.322, 0.455);
+        vec2 dBox = abs(p) - halfDoc;
+        float sdf = length(max(dBox, 0.0)) + min(max(dBox.x, dBox.y), 0.0);
+
+        float contourGlow = exp(-abs(sdf) * 26.0);
+        float rippleDist = sdf - fract(uTime * 1.15) * 0.22;
+        float ripple = exp(-abs(rippleDist) * 42.0) * smoothstep(0.0, 0.03, sdf) * (1.0 - smoothstep(0.04, 0.24, sdf));
+
+        // Тонкая лазерная матрица оцифровки по площади окна
+        float scanLines = 0.5 + 0.5 * sin(vUv.y * 120.0 - uTime * 16.0);
+        float vGrid = 1.0 - smoothstep(0.03, 0.09, abs(fract(vUv.x * 16.0) - 0.5));
+        float hGrid = 1.0 - smoothstep(0.03, 0.09, abs(fract(vUv.y * 18.0 - uTime * 0.55) - 0.5));
+        float grid = max(vGrid * 0.45, hGrid * 0.65);
+
+        // Яркая горизонтальная полоса сканирования по высоте окна
+        float barY = mix(0.95, 0.05, uProgress);
+        float sweepBar = exp(-abs(vUv.y - barY) * 28.0) * step(abs(p.x), halfDoc.x + 0.08);
+
+        float edgeFade = smoothstep(0.0, 0.07, vUv.x) * smoothstep(1.0, 0.93, vUv.x)
+          * smoothstep(0.0, 0.07, vUv.y) * smoothstep(1.0, 0.93, vUv.y);
+
+        vec3 cyan = vec3(0.22, 0.84, 1.0);
+        vec3 ice = vec3(0.84, 0.98, 1.0);
+        vec3 col = cyan * (0.35 * grid + 0.95 * contourGlow + 0.72 * ripple + 0.22 * scanLines)
+          + ice * (contourGlow * 0.55 + sweepBar * 1.15);
+        float alpha = (0.10 + grid * 0.22 + contourGlow * 0.62 + ripple * 0.45 + sweepBar * 0.72) * edgeFade * uEnergy;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(col, min(0.88, alpha));
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    toneMapped: false,
+  });
+  const portalCurtainMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.52, 3.52), portalCurtainMat);
+  portalDigitizeGroup.add(portalCurtainMesh);
+
+  // GPU-поток цифровых искр/битов, срывающихся с контура договора при проходе сквозь главное окно
+  const portalSparkCount = 144;
+  const sparkPos = new Float32Array(portalSparkCount * 3);
+  const sparkSeeds = new Float32Array(portalSparkCount * 4);
+  for (let i = 0; i < portalSparkCount; i++) {
+    const side = i % 4;
+    const tEdge = ((i * 0.6180339887) % 1) * 2 - 1;
+    let sx = 0;
+    let sy = 0;
+    if (side === 0) { sx = tEdge * 1.15; sy = 1.60; }
+    else if (side === 1) { sx = tEdge * 1.15; sy = -1.60; }
+    else if (side === 2) { sx = -1.15; sy = tEdge * 1.60; }
+    else { sx = 1.15; sy = tEdge * 1.60; }
+    sparkPos[i * 3] = sx + (Math.random() - 0.5) * 0.14;
+    sparkPos[i * 3 + 1] = sy + (Math.random() - 0.5) * 0.14;
+    sparkPos[i * 3 + 2] = (Math.random() - 0.5) * 0.08;
+    sparkSeeds[i * 4] = Math.random(); // фаза
+    sparkSeeds[i * 4 + 1] = 0.65 + Math.random() * 0.95; // скорость вылета вперёд
+    sparkSeeds[i * 4 + 2] = 0.055 + Math.random() * 0.075; // размер
+    sparkSeeds[i * 4 + 3] = (Math.random() - 0.5) * 0.32; // боковой дрейф
+  }
+  const portalSparksGeo = new THREE.BufferGeometry();
+  portalSparksGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+  portalSparksGeo.setAttribute('aSeed', new THREE.BufferAttribute(sparkSeeds, 4));
+  const portalSparksMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uSprite: { value: cloudOrbTex },
+      uTime: { value: 0 },
+      uEnergy: { value: 0 },
+      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.75) },
+    },
+    vertexShader: `
+      attribute vec4 aSeed;
+      uniform float uTime;
+      uniform float uEnergy;
+      uniform float uPixelRatio;
+      varying float vAlpha;
+      varying float vMix;
+      void main() {
+        float life = fract(aSeed.x + uTime * (0.75 + aSeed.y * 0.65));
+        vec3 p = position;
+        p.z += life * (1.85 + aSeed.y * 1.45);
+        p.x += sin(life * 6.2831 + aSeed.x * 12.0) * 0.09 + aSeed.w * life;
+        p.y += cos(life * 5.2 + aSeed.x * 9.0) * 0.08;
+        vAlpha = sin(life * 3.14159) * uEnergy;
+        vMix = aSeed.x;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = aSeed.z * uPixelRatio * (340.0 / max(1.0, -mv.z)) * (0.55 + 0.65 * sin(life * 3.14159));
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uSprite;
+      varying float vAlpha;
+      varying float vMix;
+      void main() {
+        if (vAlpha < 0.01) discard;
+        vec4 tex = texture2D(uSprite, gl_PointCoord);
+        if (tex.a < 0.03) discard;
+        vec3 col = mix(vec3(0.22, 0.84, 1.0), vec3(0.84, 0.98, 1.0), vMix);
+        gl_FragColor = vec4(col * tex.rgb, tex.a * vAlpha * 0.92);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false,
+  });
+  const portalSparksPoints = new THREE.Points(portalSparksGeo, portalSparksMat);
+  portalSparksPoints.frustumCulled = false;
+  portalDigitizeGroup.add(portalSparksPoints);
+  scene.add(portalDigitizeGroup);
+
+  const _stackBaseEmissive = new THREE.Color(0xd8d0be);
+  const _stackCyanEmissive = new THREE.Color(0x38bdf8);
+
   function setPageReveal(revealVal = 1.0) {
     if (pageMat.userData.shader) {
       pageMat.userData.shader.uniforms.uReveal.value = revealVal;
     }
+  }
+
+  function setDigitizeState(progress = 0, intensity = 0, timeSec = 0) {
+    const safeInt = Math.min(1, Math.max(0, intensity));
+    if (pageMat.userData.shader) {
+      pageMat.userData.shader.uniforms.uDigitizeProgress.value = progress;
+      pageMat.userData.shader.uniforms.uDigitizeIntensity.value = safeInt;
+      pageMat.userData.shader.uniforms.uDigitizeTime.value = timeSec;
+    }
+    stackEdgeMat.emissive.lerpColors(_stackBaseEmissive, _stackCyanEmissive, safeInt * 0.72);
+    stackEdgeMat.emissiveIntensity = 0.06 + safeInt * 0.34;
+    nextPageMat.emissive.lerpColors(_paperEmissiveColor, _cyanEmissiveColor, safeInt * 0.35);
+    nextPageMat.emissiveIntensity = 0.04 + safeInt * 0.14;
+  }
+
+  function updatePortalDigitize(portalEnergy = 0, digitizeProgress = 0, timeSec = 0) {
+    const e = Math.min(1, Math.max(0, portalEnergy));
+    portalDigitizeGroup.visible = e > 0.01;
+    portalCurtainMat.uniforms.uEnergy.value = e;
+    portalCurtainMat.uniforms.uProgress.value = digitizeProgress;
+    portalCurtainMat.uniforms.uTime.value = timeSec;
+    portalSparksMat.uniforms.uEnergy.value = e;
+    portalSparksMat.uniforms.uTime.value = timeSec;
   }
 
   return {
@@ -707,6 +912,12 @@ export function createContractRig(scene, maxAnisotropy, lightTextures = false) {
     fannedSheetsInst,
     setPagePair,
     setPageReveal,
+    setDigitizeState,
+    updatePortalDigitize,
+    portalDigitizeGroup,
+    tunnelStartZ: CONTRACT_TUNNEL_START_Z,
+    portalZ: CONTRACT_PORTAL_Z,
+    targetZ: CONTRACT_TARGET_Z,
     flipSheetGroup,
     flipLeaves,
     archivedSheetGroup,

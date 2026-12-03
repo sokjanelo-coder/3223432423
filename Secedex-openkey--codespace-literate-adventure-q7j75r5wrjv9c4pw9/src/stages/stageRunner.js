@@ -54,6 +54,7 @@ export function createStageRunner({
   logoPreludeRig = null,
   setPreludeBoost = null,
   roboMenuRig,
+  assistantRig = null,
   sfx,
   voicePlayer,
   hud,
@@ -92,7 +93,17 @@ export function createStageRunner({
   const cameraBreathingAmp = deviceProfile?.cameraBreathingAmp ?? 0.025;
 
   const _dropState = {
-    posY: 0.1, scale: 1, spinY: 0, beamOpacity: 0, capsuleOpacity: 0, contractReveal: 1,
+    posY: 0.1,
+    posZ: -18.5,
+    scale: 1,
+    spinY: 0,
+    beamOpacity: 0,
+    capsuleOpacity: 0,
+    contractReveal: 1,
+    entryAlpha: 0,
+    portalEnergy: 0,
+    digitizeProgress: 0,
+    digitizeIntensity: 0,
   };
   const _briefState = {
     frameAlpha: 0, rayOpacity: 0, posX: 1.85, posY: 1.05, posZ: 8.2, scale: 1,
@@ -273,16 +284,18 @@ export function createStageRunner({
     contractRig.disintegrateCloud.visible = false;
     contractRig.disintegrateMat.uniforms.uPullProgress.value = 0;
     contractRig.setPageReveal(1.0);
+    contractRig.setDigitizeState?.(0, 0, 0);
+    contractRig.updatePortalDigitize?.(0, 0, 0);
     contractRig.scanBarMat.opacity = 0;
     contractRig.scanCoreMat.opacity = 0;
     lights.scanLight.intensity = 0;
     contractRig.contractPivot.scale.setScalar(1);
     contractRig.pageMat.opacity = 1;
     contractRig.pageMesh.visible = true;
+    contractRig.nextPageMesh.visible = true;
     contractRig.contractPivot.visible = (
       targetStage !== STAGES.LOGO_PRELUDE &&
-      targetStage !== STAGES.INTRO &&
-      targetStage !== STAGES.CONTRACT_DROP
+      targetStage !== STAGES.INTRO
     );
 
     camera.up.set(0, 1, 0);
@@ -304,9 +317,9 @@ export function createStageRunner({
     aiRig.flagshipSphere.dataRingBandMat.opacity = 0.85;
     aiRig.flagshipSphere.dataRingCoreMat.opacity = 0.9;
 
-    cubeRig.materials.electrodeGlowMat.emissiveIntensity = 1.52;
+    cubeRig.materials.electrodeGlowMat.emissiveIntensity = 1.18;
     cubeRig.materials.violetAccentMat.emissiveIntensity = 0.85;
-    cubeRig.materials.cubeReactorArmorMat.emissiveIntensity = 0.78;
+    cubeRig.materials.cubeReactorArmorMat.emissiveIntensity = 0.72;
 
     aiRig.agentSpheres.forEach(a => {
       a.coreMat.emissiveIntensity = 1.9;
@@ -411,11 +424,16 @@ export function createStageRunner({
       lastScanSfxPage = -1;
       lastCloudSfxPage = -1;
       contractRig.setPagePair(0);
-      contractRig.ufoBeamGroup.visible = true;
-      contractRig.contractDropCore.visible = true;
-      contractRig.contractPivot.visible = false;
+      contractRig.ufoBeamGroup.visible = false;
+      contractRig.contractDropCore.visible = false;
+      contractRig.contractPivot.visible = true;
+      contractRig.contractPivot.position.set(0, 0.1, contractRig.tunnelStartZ);
+      contractRig.contractPivot.rotation.set(0, 0, 0);
+      contractRig.setPageReveal(1.0);
+      contractRig.setDigitizeState?.(0, 0, 0);
+      contractRig.updatePortalDigitize?.(0, 0, 0);
       controls.enabled = true;
-      aiRig.flagshipSphere.updateProjection('scan', 'BEAMING CONTRACT // SECUDEX');
+      aiRig.flagshipSphere.updateProjection('idle', 'TUNNEL INTAKE // DIGITIZING');
       sfx.playContractBeamSound();
     } else if (nextStage === STAGES.CONTRACT_BRIEF) {
       contractRig.setPagePair(0);
@@ -488,6 +506,7 @@ export function createStageRunner({
     if (triggerAudioKey) voicePlayer.playVoiceTrack(triggerAudioKey);
     hud.syncUI();
     roboMenuRig?.sync();
+    assistantRig?.onStageEnter?.(nextStage);
   }
 
   function update(dt, t) {
@@ -507,9 +526,7 @@ export function createStageRunner({
 
     const stageRushBoost = state.stage === STAGES.WINDOW_RUSH
       ? Math.min(1, 0.30 + Math.pow(Math.min(state.stageTimer / STAGE_DURATIONS.window_rush, 1), 1.6) * 0.70)
-      : (state.stage === STAGES.LOGO_PRELUDE
-        ? (_preludeState.warpBoost || 0)
-        : (state.stage === STAGES.INTRO ? (state.introWarpBoost || 0) : 0));
+      : (state.stage === STAGES.INTRO ? (state.introWarpBoost || 0) : 0);
     spaceData.updateSpace(dt, t, camera.position, camera, stageRushBoost);
 
     // Поворот договора к камере. Объявлен вне блока ниже: его читает и ветка CONTRACT_DROP
@@ -517,18 +534,23 @@ export function createStageRunner({
     let clampedYaw = 0;
     if (state.stage !== STAGES.LOGO_PRELUDE || state.preludeSceneVisible) {
       cubeRig.updateEmitters(dt);
-      cubeRig.portalFieldTex.offset.y -= dt * (state.stage === STAGES.SCAN ? 0.62 : 0.16);
-      const tunnelSpeed = (state.stage === STAGES.VERDICT || state.stage === STAGES.BEAM_ASCENT)
-        ? 2.5
-        : ((state.stage === STAGES.SCAN || state.stage === STAGES.TRANSFER || state.stage === STAGES.ANALYSIS) ? 2.1 : 1.35);
-      const tunnelBoost = (state.stage === STAGES.SCAN || state.stage === STAGES.ANALYSIS || state.stage === STAGES.VERDICT) ? 1.24 : 1.0;
+      cubeRig.portalFieldTex.offset.y -= dt * (state.stage === STAGES.CONTRACT_DROP ? 0.95 : (state.stage === STAGES.SCAN ? 0.62 : 0.16));
+      const tunnelSpeed = state.stage === STAGES.CONTRACT_DROP
+        ? 2.85
+        : ((state.stage === STAGES.VERDICT || state.stage === STAGES.BEAM_ASCENT)
+          ? 2.5
+          : ((state.stage === STAGES.SCAN || state.stage === STAGES.TRANSFER || state.stage === STAGES.ANALYSIS) ? 2.1 : 1.35));
+      const tunnelBoost = state.stage === STAGES.CONTRACT_DROP
+        ? 1.48
+        : ((state.stage === STAGES.SCAN || state.stage === STAGES.ANALYSIS || state.stage === STAGES.VERDICT) ? 1.24 : 1.0);
       cubeRig.updateRearTunnel(t, tunnelSpeed, tunnelBoost);
 
       let pulseLeft = 0.28 + Math.sin(t * 2.1) * 0.07;
       let pulseRight = 0.28 + Math.cos(t * 2.1) * 0.07;
       if (state.stage === STAGES.CONTRACT_DROP) {
+        pulseLeft = 0.56 + Math.sin(t * 5.0) * 0.16;
         pulseRight = 0.72 + Math.sin(t * 5.0) * 0.18;
-        cubeRig.drawProjectionTowerDisplay('МАТЕРИАЛИЗАЦИЯ', true);
+        cubeRig.drawProjectionTowerDisplay('ОЦИФРОВКА', true);
       } else if (state.stage === STAGES.CONTRACT_BRIEF) {
         pulseRight = 0.96;
         cubeRig.drawProjectionTowerDisplay('ПРОЕКЦИЯ В ПОЛЕ', true);
@@ -602,52 +624,30 @@ export function createStageRunner({
       cubeRig.portalGlowMat.opacity = 0.24 + Math.sin(t * 2.2) * 0.05;
     } else if (state.stage === STAGES.CONTRACT_DROP) {
       const p = Math.min(state.stageTimer / STAGE_DURATIONS.contract_drop, 1);
-      getContractDropState(p, contractRig.dropOrigin.y, contractRig.dropTarget.y, _dropState);
+      getContractDropState(p, contractRig.tunnelStartZ, contractRig.targetZ, _dropState);
 
-      contractRig.ufoBeamGroup.visible = _dropState.beamOpacity > 0.02;
-      if (contractRig.ufoBeamOuterMat.uniforms) {
-        contractRig.ufoBeamOuterMat.uniforms.uTime.value = t;
-        contractRig.ufoBeamOuterMat.uniforms.uOpacity.value = _dropState.beamOpacity * 0.34;
-        contractRig.ufoBeamInnerMat.uniforms.uTime.value = t;
-        contractRig.ufoBeamInnerMat.uniforms.uOpacity.value = _dropState.beamOpacity * 0.52;
-      } else {
-        contractRig.ufoBeamOuterMat.opacity = _dropState.beamOpacity * 0.26;
-        contractRig.ufoBeamInnerMat.opacity = _dropState.beamOpacity * 0.44;
-      }
-      contractRig.ufoRings.forEach(r => {
-        const rp = (t * 0.85 + r.phase) % 1;
-        r.mesh.position.y = -rp * contractRig.dropLen;
-        const sc = 1.1 - rp * 0.78;
-        r.mesh.scale.set(sc, sc, 1);
-        r.mat.opacity = _dropState.beamOpacity * Math.sin(rp * Math.PI) * 0.48;
-      });
+      // Флагманская сфера не сбрасывает договор лазером — договор фронтально приходит из заднего тоннеля
+      contractRig.ufoBeamGroup.visible = false;
+      contractRig.contractDropCore.visible = false;
 
-      contractRig.contractDropCore.visible = _dropState.capsuleOpacity > 0.02;
-      contractRig.contractDropCore.position.copy(contractRig.dropTarget);
-      contractRig.contractDropCore.rotation.y = _dropState.spinY;
-      contractRig.dropRing1.rotation.x += dt * 4.2;
-      contractRig.dropRing2.rotation.y += dt * 5.0;
-      contractRig.contractDropCore.scale.setScalar(0.45 + _dropState.capsuleOpacity * 0.85);
-      contractRig.dropCapsuleMat.opacity = _dropState.capsuleOpacity * 0.88;
-      contractRig.dropGyroMat.opacity = _dropState.capsuleOpacity * 0.65;
-      contractRig.dropGlowSprite.material.opacity = _dropState.capsuleOpacity * 0.72;
+      contractRig.contractPivot.visible = true;
+      contractRig.contractPivot.position.set(0, _dropState.posY, _dropState.posZ);
+      contractRig.contractPivot.scale.setScalar(_dropState.scale);
+      // Внутри тоннеля и при проходе через главное окно договор идёт строго фронтально, а внутри куба плавно доворачивается к камере
+      const yawBlend = smooth01((p - 0.68) / 0.32);
+      contractRig.contractPivot.rotation.set(0, clampedYaw * yawBlend, 0);
 
-      lights.scanLight.position.set(contractRig.dropTarget.x, contractRig.dropTarget.y + 0.2, contractRig.dropTarget.z + 0.55);
+      contractRig.pageMat.opacity = _dropState.entryAlpha;
+      contractRig.nextPageMesh.visible = _dropState.entryAlpha > 0.35;
+      contractRig.setPageReveal(1.0);
+      contractRig.setDigitizeState?.(_dropState.digitizeProgress, _dropState.digitizeIntensity, t);
+      contractRig.updatePortalDigitize?.(_dropState.portalEnergy, _dropState.digitizeProgress, t);
+
+      cubeRig.portalGlowMat.opacity = 0.24 + _dropState.portalEnergy * 0.56;
+
+      lights.scanLight.position.set(0, _dropState.posY + 0.15, Math.max(-5.5, _dropState.posZ + 0.65));
       lights.scanLight.color.setHex(0x38bdf8);
-      lights.scanLight.intensity = 0.48 * Math.max(_dropState.beamOpacity, _dropState.capsuleOpacity);
-
-      if (_dropState.contractReveal > 0.005) {
-        contractRig.contractPivot.visible = true;
-        contractRig.contractPivot.position.set(0, contractRig.dropTarget.y, contractRig.dropTarget.z);
-        contractRig.contractPivot.scale.setScalar(0.32 + _dropState.scale * 0.68);
-        contractRig.contractPivot.rotation.y = clampedYaw + (1 - _dropState.contractReveal) * 0.35 * Math.sin(_dropState.contractReveal * Math.PI);
-        contractRig.setPageReveal(_dropState.contractReveal);
-        cubeRig.portalGlowMat.opacity = 0.28 + _dropState.contractReveal * 0.22;
-      } else {
-        contractRig.contractPivot.visible = false;
-        contractRig.setPageReveal(0.0);
-        cubeRig.portalGlowMat.opacity = 0.26;
-      }
+      lights.scanLight.intensity = 0.25 + _dropState.portalEnergy * 0.95 + _dropState.digitizeIntensity * 0.35;
 
       if (!state.userInteracting && !state.userCameraOverride && !slideTransition.active) {
         _v2.set(
@@ -660,9 +660,11 @@ export function createStageRunner({
       }
 
       if (p >= 1) {
+        contractRig.pageMat.opacity = 1;
+        contractRig.nextPageMesh.visible = true;
         contractRig.setPageReveal(1.0);
-        contractRig.ufoBeamGroup.visible = false;
-        contractRig.contractDropCore.visible = false;
+        contractRig.setDigitizeState?.(0, 0, 0);
+        contractRig.updatePortalDigitize?.(0, 0, 0);
         lights.scanLight.intensity = 0;
         enterStage(STAGES.CONTRACT_BRIEF);
       }
@@ -795,7 +797,7 @@ export function createStageRunner({
         const scanEnv = smooth01(scanP / 0.10) * (1 - smooth01((scanP - 0.88) / 0.12));
         const breathEase = 1 - smooth01((p - 0.38) / 0.08);
         contractRig.contractPivot.position.set(0, 0.1, 0.2 + Math.sin(t * 2.5) * 0.025 * breathEase);
-        contractRig.contractPivot.updateMatrixWorld(true);
+        contractRig.contractPivot.updateMatrixWorld();
         cubeRig.portalGlowMat.opacity = 0.24;
 
         const scanColorHex = aiRig.agentSpecs[curPage.agentIndex].accent;
@@ -880,7 +882,7 @@ export function createStageRunner({
         riskRig.agentScanBeam.visible = false;
         contractRig.scanBarMat.opacity = 0;
         contractRig.scanCoreMat.opacity = 0;
-        contractRig.contractPivot.updateMatrixWorld(true);
+        contractRig.contractPivot.updateMatrixWorld();
 
         const agentAccentHex = aiRig.agentSpecs[curPage.agentIndex].accent;
         if (lastCloudSfxPage !== state.pageIndex) {
@@ -1094,7 +1096,7 @@ export function createStageRunner({
         if (_cardState.absorbPulse > maxAbsorbPulse) maxAbsorbPulse = _cardState.absorbPulse;
         if (_cardState.visible) {
           const stream = riskRig.transferStreams[card.agentIndex] || riskRig.transferStreams[0];
-          stream.curve.getPointAt(Math.min(1, Math.max(0, _cardState.curveT)), _cardPos);
+          stream.curve.getPoint(Math.min(1, Math.max(0, _cardState.curveT)), _cardPos);
           _cardPos.z += Math.sin(_cardState.curveT * Math.PI) * 0.42;
           _cardPos.y += (i % 2 === 0 ? 0.14 : -0.14) * Math.sin(_cardState.curveT * Math.PI);
           _pktDummy.position.copy(_cardPos);
@@ -1117,7 +1119,7 @@ export function createStageRunner({
       for (let k = 0; k < riskRig.transferPacketCount; k++) {
         const stream = riskRig.transferStreams[k % riskRig.transferStreams.length];
         const u = (t * 0.58 + k / riskRig.transferPacketCount) % 1;
-        stream.curve.getPointAt(u, _pktPos);
+        stream.curve.getPoint(u, _pktPos);
         _pktDummy.position.copy(_pktPos);
         _pktDummy.quaternion.identity();
         const sPkt = (0.55 + 0.75 * Math.sin(u * Math.PI)) * Math.max(0.15, pulseAlpha);
@@ -1194,9 +1196,9 @@ export function createStageRunner({
       aiRig.flagshipSphere.dataRingCoreMat.opacity = 0.9 * dim;
       aiRig.flagshipSphere.armorMats?.forEach((m, idx) => { m.emissiveIntensity = (idx === 2 || idx === 3 ? 1.25 : 0.9) * dim; });
 
-      cubeRig.materials.electrodeGlowMat.emissiveIntensity = 1.52 * dim;
+      cubeRig.materials.electrodeGlowMat.emissiveIntensity = 1.18 * dim;
       cubeRig.materials.violetAccentMat.emissiveIntensity = 0.85 * dim;
-      cubeRig.materials.cubeReactorArmorMat.emissiveIntensity = 0.78 * dim;
+      cubeRig.materials.cubeReactorArmorMat.emissiveIntensity = 0.72 * dim;
 
       aiRig.agentSpheres.forEach(a => {
         a.coreMat.emissiveIntensity = 1.9 * dim;
@@ -1349,6 +1351,7 @@ export function createStageRunner({
     );
     logoBalanceRig?.updateBalanceRig(_balanceState, aiRig.flagshipPos, t);
     roboMenuRig?.update(dt, t);
+    assistantRig?.update(dt, t);
 
     if (slideTransition.active) {
       if (state.userInteracting) {

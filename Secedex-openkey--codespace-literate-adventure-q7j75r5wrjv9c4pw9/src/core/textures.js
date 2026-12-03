@@ -1,4 +1,87 @@
 import * as THREE from 'three';
+import { createNoise2D } from 'simplex-noise';
+import { FlakesTexture } from 'three/addons/textures/FlakesTexture.js';
+
+function createSeededPrng(seed = 0x5ec0de) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const _sharedSimplex2D = createNoise2D(createSeededPrng(0x5ec0de26));
+const _flakeCache = new Map();
+
+/**
+ * Бесшовный тайлящийся 2D Simplex Noise на периоде [0..1) x [0..1) с C1-гладкой сшивкой краёв.
+ */
+export function sampleTileableSimplex2D(u, v, scale = 4, noise2D = _sharedSimplex2D) {
+  const fu = ((u % 1) + 1) % 1;
+  const fv = ((v % 1) + 1) % 1;
+  const x = fu * scale;
+  const y = fv * scale;
+  const n00 = noise2D(x, y);
+  const n10 = noise2D(x - scale, y);
+  const n01 = noise2D(x, y - scale);
+  const n11 = noise2D(x - scale, y - scale);
+  const wu = fu * fu * (3 - 2 * fu);
+  const wv = fv * fv * (3 - 2 * fv);
+  const nx0 = n00 + (n10 - n00) * wu;
+  const nx1 = n01 + (n11 - n01) * wu;
+  return nx0 + (nx1 - nx0) * wv;
+}
+
+function getMicroFlakeField(size = 256) {
+  if (_flakeCache.has(size)) return _flakeCache.get(size);
+
+  const fx = new Float32Array(size * size);
+  const fy = new Float32Array(size * size);
+
+  if (typeof document !== 'undefined') {
+    const flakeCanvas = new FlakesTexture(size, size);
+    const ctx = flakeCanvas.getContext('2d');
+    const raw = ctx.getImageData(0, 0, size, size).data;
+    const tmpX = new Float32Array(size * size);
+    const tmpY = new Float32Array(size * size);
+    for (let i = 0, p = 0; i < size * size; i++, p += 4) {
+      tmpX[i] = (raw[p] / 127.5) - 1.0;
+      tmpY[i] = (raw[p + 1] / 127.5) - 1.0;
+    }
+    // Мягкая фильтрация [1, 2, 1]/4 убирает жёсткие 1px края кружков FlakesTexture
+    for (let y = 0; y < size; y++) {
+      const yTop = ((y - 1 + size) % size) * size;
+      const yMid = y * size;
+      const yBot = ((y + 1) % size) * size;
+      for (let x = 0; x < size; x++) {
+        const xl = (x - 1 + size) % size;
+        const xr = (x + 1) % size;
+        const idx = yMid + x;
+        fx[idx] = (
+          tmpX[yTop + x] + tmpX[yBot + x] + tmpX[yMid + xl] + tmpX[yMid + xr] + 4 * tmpX[idx]
+        ) * 0.125;
+        fy[idx] = (
+          tmpY[yTop + x] + tmpY[yBot + x] + tmpY[yMid + xl] + tmpY[yMid + xr] + 4 * tmpY[idx]
+        ) * 0.125;
+      }
+    }
+  } else {
+    const inv = 1 / size;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const idx = y * size + x;
+        fx[idx] = sampleTileableSimplex2D(x * inv, y * inv, 24);
+        fy[idx] = sampleTileableSimplex2D(x * inv + 0.37, y * inv + 0.61, 24);
+      }
+    }
+  }
+
+  const res = { size, fx, fy };
+  _flakeCache.set(size, res);
+  return res;
+}
 
 export function configureCrispTexture(tex, maxAnisotropy = 4, srgb = true) {
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
@@ -20,57 +103,117 @@ export function configureUiTextTexture(tex, maxAnisotropy = 4, srgb = true) {
   return tex;
 }
 
-export function heightCanvasToNormalTex(canvas, strength = 2.6, repeatX = 1, repeatY = 1, maxAnisotropy = 4) {
-  const w = canvas.width;
-  const h = canvas.height;
-  const ctx = canvas.getContext('2d');
-  const src = ctx.getImageData(0, 0, w, h).data;
-  const out = new Uint8Array(w * h * 4);
-  const inv255 = 1 / 255;
+/**
+ * Конфигурация динамически перерисовываемых canvas-текстур (UI-панели, весы, проекции переходов стадий):
+ * отключает дорогую перегенерацию mipmap-пирамиды на GPU при каждом tex.needsUpdate = true,
+ * убирая 100–300 мс фризы на встроенной графике (Intel UHD / ANGLE D3D11).
+ */
+export function configureDynamicTexture(tex, maxAnisotropy = 4, srgb = true) {
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.max(1, maxAnisotropy || 1);
+  tex.needsUpdate = true;
+  return tex;
+}
 
-  const xLeft = new Int32Array(w);
-  const xRight = new Int32Array(w);
+/**
+ * Генерирует карту нормалей напрямую из Float32-поля высот (без 8-битной ступенчатой квантизации Canvas2D)
+ * с многопроходной предфильтрацией фасок и деликатным микрозерном анодированного сплава (FlakesTexture).
+ */
+export function heightFloatFieldToNormalTex(
+  heightField,
+  w,
+  h,
+  {
+    strength = 1.6,
+    smoothPasses = 2,
+    flakeStrength = 0,
+    repeatX = 1,
+    repeatY = 1,
+    maxAnisotropy = 4,
+  } = {}
+) {
+  const count = w * h;
+  let srcBuf = new Float32Array(heightField);
+  const tmpBuf = new Float32Array(count);
+  const dstBuf = new Float32Array(count);
+
+  const xPrev = new Int32Array(w);
+  const xNext = new Int32Array(w);
   for (let x = 0; x < w; x++) {
-    xLeft[x] = (x === 0 ? w - 1 : x - 1) * 4;
-    xRight[x] = (x === w - 1 ? 0 : x + 1) * 4;
+    xPrev[x] = x === 0 ? w - 1 : x - 1;
+    xNext[x] = x === w - 1 ? 0 : x + 1;
   }
 
-  for (let y = 0; y < h; y++) {
-    const rowTop = (y === 0 ? h - 1 : y - 1) * w * 4;
-    const rowMid = y * w * 4;
-    const rowBot = (y === h - 1 ? 0 : y + 1) * w * 4;
-    for (let x = 0; x < w; x++) {
-      const xl = xLeft[x];
-      const xc = x * 4;
-      const xr = xRight[x];
+  const passes = Math.max(0, Math.round(smoothPasses));
+  for (let pass = 0; pass < passes; pass++) {
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        tmpBuf[row + x] = (srcBuf[row + xPrev[x]] + 2 * srcBuf[row + x] + srcBuf[row + xNext[x]]) * 0.25;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const rTop = (y === 0 ? h - 1 : y - 1) * w;
+      const rMid = y * w;
+      const rBot = (y === h - 1 ? 0 : y + 1) * w;
+      for (let x = 0; x < w; x++) {
+        dstBuf[rMid + x] = (tmpBuf[rTop + x] + 2 * tmpBuf[rMid + x] + tmpBuf[rBot + x]) * 0.25;
+      }
+    }
+    srcBuf.set(dstBuf);
+  }
 
-      const tl = src[rowTop + xl] * inv255;
-      const t = src[rowTop + xc] * inv255;
-      const tr = src[rowTop + xr] * inv255;
-      const l = src[rowMid + xl] * inv255;
-      const r = src[rowMid + xr] * inv255;
-      const bl = src[rowBot + xl] * inv255;
-      const b = src[rowBot + xc] * inv255;
-      const br = src[rowBot + xr] * inv255;
+  const flakes = flakeStrength > 0 ? getMicroFlakeField(256) : null;
+  const out = new Uint8Array(count * 4);
+
+  for (let y = 0; y < h; y++) {
+    const rowTop = (y === 0 ? h - 1 : y - 1) * w;
+    const rowMid = y * w;
+    const rowBot = (y === h - 1 ? 0 : y + 1) * w;
+    const outRow = y * w * 4;
+    const fyIdx = flakes ? (y % flakes.size) * flakes.size : 0;
+
+    for (let x = 0; x < w; x++) {
+      const xl = xPrev[x];
+      const xr = xNext[x];
+
+      const tl = srcBuf[rowTop + xl];
+      const t = srcBuf[rowTop + x];
+      const tr = srcBuf[rowTop + xr];
+      const l = srcBuf[rowMid + xl];
+      const r = srcBuf[rowMid + xr];
+      const bl = srcBuf[rowBot + xl];
+      const b = srcBuf[rowBot + x];
+      const br = srcBuf[rowBot + xr];
 
       const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
       const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
-      const nx = -dx * strength;
-      const ny = -dy * strength;
-      const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1.0);
+      let nx = -dx * strength;
+      let ny = -dy * strength;
 
-      const idx = rowMid + xc;
-      out[idx] = (nx * invLen * 0.5 + 0.5) * 255 + 0.5;
-      out[idx + 1] = (ny * invLen * 0.5 + 0.5) * 255 + 0.5;
-      out[idx + 2] = (invLen * 0.5 + 0.5) * 255 + 0.5;
+      if (flakes) {
+        const fIdx = fyIdx + (x % flakes.size);
+        nx += flakes.fx[fIdx] * flakeStrength;
+        ny += flakes.fy[fIdx] * flakeStrength;
+      }
+
+      const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1.0);
+      const idx = outRow + x * 4;
+      out[idx] = Math.min(255, Math.max(0, (nx * invLen * 0.5 + 0.5) * 255 + 0.5));
+      out[idx + 1] = Math.min(255, Math.max(0, (ny * invLen * 0.5 + 0.5) * 255 + 0.5));
+      out[idx + 2] = Math.min(255, Math.max(0, (invLen * 0.5 + 0.5) * 255 + 0.5));
       out[idx + 3] = 255;
     }
   }
+
   const tex = new THREE.DataTexture(out, w, h, THREE.RGBAFormat);
   tex.colorSpace = THREE.NoColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = maxAnisotropy;
+  tex.anisotropy = Math.max(1, maxAnisotropy || 1);
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -78,22 +221,102 @@ export function heightCanvasToNormalTex(canvas, strength = 2.6, repeatX = 1, rep
   return tex;
 }
 
-export function createBrushedMetalMaps(maxAnisotropy = 4) {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 256;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 1600; i++) {
-    const v = 96 + Math.floor(Math.random() * 68);
-    ctx.fillStyle = `rgb(${v},${v},${v})`;
-    ctx.fillRect(Math.random() * 256, Math.random() * 256, 28 + Math.random() * 64, 1);
+/**
+ * Упаковывает физические каналы Occlusion (R) + Roughness (G) + Metalness (B)
+ * в единую ORM DataTexture (1 выборка из кэша текстур вместо 3 отдельных карт, 0 потерь FPS).
+ */
+export function createPbrOrmTexture(
+  aoField,
+  roughField,
+  metalField,
+  w,
+  h,
+  { repeatX = 1, repeatY = 1, maxAnisotropy = 4 } = {}
+) {
+  const count = w * h;
+  const out = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const ao = aoField ? Math.min(1, Math.max(0, aoField[i])) : 1;
+    const rough = roughField ? Math.min(1, Math.max(0.04, roughField[i])) : 0.5;
+    const metal = metalField ? Math.min(1, Math.max(0, metalField[i])) : 0.8;
+    const p = i * 4;
+    out[p] = ao * 255 + 0.5;
+    out[p + 1] = rough * 255 + 0.5;
+    out[p + 2] = metal * 255 + 0.5;
+    out[p + 3] = 255;
   }
-  const roughTex = new THREE.CanvasTexture(c);
+  const tex = new THREE.DataTexture(out, w, h, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.channel = 0;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = Math.max(1, maxAnisotropy || 1);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function heightCanvasToNormalTex(canvas, strength = 2.6, repeatX = 1, repeatY = 1, maxAnisotropy = 4) {
+  const w = canvas.width;
+  const h = canvas.height;
+  const ctx = canvas.getContext('2d');
+  const src = ctx.getImageData(0, 0, w, h).data;
+  const inv255 = 1 / 255;
+  const hRaw = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    hRaw[i] = src[p] * inv255;
+  }
+  return heightFloatFieldToNormalTex(hRaw, w, h, {
+    strength,
+    smoothPasses: 2,
+    flakeStrength: 0,
+    repeatX,
+    repeatY,
+    maxAnisotropy,
+  });
+}
+
+export function createBrushedMetalMaps(maxAnisotropy = 4) {
+  const size = 256;
+  const inv = 1 / size;
+  const heightField = new Float32Array(size * size);
+  const roughBytes = new Uint8Array(size * size * 4);
+
+  // Бесшовный анизотропный шлифованный металл на базе периодического Simplex Noise (без резких 1px полос fillRect)
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const idx = y * size + x;
+      const brushedBand = sampleTileableSimplex2D(u, v, 3) * 0.35
+        + sampleTileableSimplex2D(u * 0.5, v, 18) * 0.45
+        + sampleTileableSimplex2D(u, v, 36) * 0.20;
+      heightField[idx] = 0.5 + brushedBand * 0.085;
+      // Канал G управляет roughnessFactor: мягкий диапазон ~0.82..0.98 вокруг базовой шероховатости материала (ноль зеркальных провалов)
+      const rVal = Math.min(255, Math.max(0, Math.round((0.89 + brushedBand * 0.075) * 255)));
+      const p = idx * 4;
+      roughBytes[p] = 255;
+      roughBytes[p + 1] = rVal;
+      roughBytes[p + 2] = 255;
+      roughBytes[p + 3] = 255;
+    }
+  }
+
+  const roughTex = new THREE.DataTexture(roughBytes, size, size, THREE.RGBAFormat);
   roughTex.wrapS = roughTex.wrapT = THREE.RepeatWrapping;
-  roughTex.repeat.set(3, 3);
+  roughTex.repeat.set(2, 2);
   configureCrispTexture(roughTex, maxAnisotropy, false);
-  const normalTex = heightCanvasToNormalTex(c, 1.85, 3, 3, maxAnisotropy);
+
+  const normalTex = heightFloatFieldToNormalTex(heightField, size, size, {
+    strength: 0.52,
+    smoothPasses: 1,
+    flakeStrength: 0.022,
+    repeatX: 2,
+    repeatY: 2,
+    maxAnisotropy,
+  });
   return { roughTex, normalTex };
 }
 

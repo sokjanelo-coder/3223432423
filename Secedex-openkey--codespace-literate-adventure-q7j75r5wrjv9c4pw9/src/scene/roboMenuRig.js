@@ -112,35 +112,37 @@ export function createRoboMenuRig({
   const armorMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.42,
+    roughness: 0.44,
     metalness: 0.80,
     normalMap: metalNormalTex || null,
-    normalScale: metalNormalTex ? new THREE.Vector2(0.75, 0.75) : undefined,
+    normalScale: metalNormalTex ? new THREE.Vector2(0.50, 0.50) : undefined,
     roughnessMap: metalTex || null,
-    envMapIntensity: 1.60,
+    envMapIntensity: 1.38,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xd0e2f7,
-    roughness: 0.22,
-    metalness: 0.91,
+    roughness: 0.28,
+    metalness: 0.90,
     normalMap: metalNormalTex || null,
-    normalScale: metalNormalTex ? new THREE.Vector2(0.45, 0.45) : undefined,
+    normalScale: metalNormalTex ? new THREE.Vector2(0.35, 0.35) : undefined,
     roughnessMap: metalTex || null,
-    envMapIntensity: 1.85,
+    envMapIntensity: 1.45,
   });
   const glowMat = new THREE.MeshStandardMaterial({
-    color: 0x67e8f9,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 1.52,
-    roughness: 0.20,
-    metalness: 0.30,
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.18,
+    roughness: 0.40,
+    metalness: 0.16,
+    envMapIntensity: 0.42,
   });
   const ringMat = new THREE.MeshStandardMaterial({
     color: 0xbae6fd,
     emissive: 0x38bdf8,
-    emissiveIntensity: 1.25,
-    roughness: 0.22,
-    metalness: 0.7,
+    emissiveIntensity: 1.12,
+    roughness: 0.32,
+    metalness: 0.65,
+    envMapIntensity: 0.75,
   });
 
   // Монументальное консольное ответвление-причал от переднего фундамента платформы (слито в 3 меша)
@@ -306,8 +308,8 @@ export function createRoboMenuRig({
   panelCanvas.height = texH;
   const pCtx = panelCanvas.getContext('2d');
   const panelTex = new THREE.CanvasTexture(panelCanvas);
-  // Холст панели в несколько раз крупнее её размера на экране, поэтому без мипмапов текст кнопок рябил и «сыпался».
-  // Пирамида пересобирается только при перерисовке холста (наведение, нажатие, смена стадии), а не в каждом кадре.
+  // Динамическая панель перерисовывается на переходах стадий, при наведении и кликах — отключаем mipmap-перегенерацию на GPU,
+  // чтобы убрать 100–300 мс фризы на встроенной графике Intel UHD.
   configureCrispTexture(panelTex, maxAnisotropy, true);
 
   const panelBackMat = new THREE.ShaderMaterial({
@@ -402,6 +404,217 @@ export function createRoboMenuRig({
   });
   panelPivot.add(dissolve.points);
 
+  // Боковая зелёная голографическая секция микрофона (пристыковывается справа к панели после первого нажатия микрофона у помощника)
+  const micDockW = isMobile ? 0.94 : 1.04;
+  const micDockH = panelH * 0.88;
+  const micDockLocalX = panelW * 0.5 + micDockW * 0.5 + 0.14;
+  const micDockGroup = new THREE.Group();
+  micDockGroup.name = 'AssistantMicSideDock';
+  micDockGroup.position.set(micDockLocalX, 0, 0.014);
+  micDockGroup.visible = false;
+  panelPivot.add(micDockGroup);
+
+  const micDockCanvasW = 360;
+  const micDockCanvasH = 460;
+  const micDockCanvas = document.createElement('canvas');
+  micDockCanvas.width = micDockCanvasW;
+  micDockCanvas.height = micDockCanvasH;
+  const micDockCtx = micDockCanvas.getContext('2d');
+  const micDockTex = new THREE.CanvasTexture(micDockCanvas);
+  configureCrispTexture(micDockTex, maxAnisotropy, true);
+
+  const micDockGeo = createChamferedPlaneGeometry(micDockW, micDockH, 0.085);
+  const micDockMat = new THREE.MeshBasicMaterial({
+    map: micDockTex,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false,
+  });
+  const micDockMesh = new THREE.Mesh(micDockGeo, micDockMat);
+  micDockMesh.userData.roboButtonId = 'assistant-mic-dock';
+
+  const micDockHoverMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    toneMapped: false,
+  });
+  const micDockHoverMesh = new THREE.Mesh(micDockGeo, micDockHoverMat);
+  micDockHoverMesh.position.z = 0.012;
+
+  const micDockRimMat = new THREE.LineBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  });
+  const micDockRim = new THREE.LineSegments(new THREE.EdgesGeometry(micDockGeo, 15), micDockRimMat);
+  micDockRim.position.z = 0.016;
+
+  // Два зелёных энергетических стыковочных мостика к правому краю основной панели
+  const micBridgeGeo = new THREE.BufferGeometry();
+  const bxL = -micDockW * 0.5 - 0.14;
+  const bxR = -micDockW * 0.5 + 0.01;
+  micBridgeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    bxL,  0.24, 0,  bxR,  0.24, 0,  bxR,  0.28, 0,  bxL,  0.28, 0,
+    bxL, -0.28, 0,  bxR, -0.28, 0,  bxR, -0.24, 0,  bxL, -0.24, 0,
+  ]), 3));
+  micBridgeGeo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  const micBridgeMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    toneMapped: false,
+  });
+  micDockGroup.add(micDockMesh, micDockHoverMesh, micDockRim, new THREE.Mesh(micBridgeGeo, micBridgeMat));
+
+  let micDockDocked = false;
+  let micDockActive = false;
+  let micDockReveal = 0;
+  let micDockFlash = 0;
+  let lastMicDockKey = '';
+  let assistantMicHandler = null;
+
+  function redrawMicDockCanvas(force = false) {
+    const isHov = hoveredId === 'assistant-mic-dock';
+    const isPrs = pressedId === 'assistant-mic-dock';
+    const key = `${micDockActive ? 1 : 0}|${isHov ? 1 : 0}|${isPrs ? 1 : 0}`;
+    if (!force && key === lastMicDockKey) return;
+    lastMicDockKey = key;
+
+    const c = micDockCtx;
+    const w = micDockCanvasW;
+    const h = micDockCanvasH;
+    c.save();
+    c.clearRect(0, 0, w, h);
+
+    // Зелёная технологичная стеклянная плита с фасками
+    const bg = c.createLinearGradient(0, 0, w, h);
+    if (micDockActive) {
+      bg.addColorStop(0, isHov ? 'rgba(6, 95, 70, 0.96)' : 'rgba(6, 78, 59, 0.94)');
+      bg.addColorStop(1, isHov ? 'rgba(16, 185, 129, 0.72)' : 'rgba(4, 47, 46, 0.95)');
+    } else {
+      bg.addColorStop(0, isHov ? 'rgba(6, 78, 59, 0.94)' : 'rgba(5, 38, 30, 0.92)');
+      bg.addColorStop(1, isHov ? 'rgba(6, 95, 70, 0.90)' : 'rgba(4, 24, 22, 0.94)');
+    }
+    traceChamfer(c, 10, 10, w - 20, h - 20, 28);
+    c.fillStyle = bg;
+    c.fill();
+    c.lineWidth = micDockActive || isHov ? 6 : 4;
+    c.strokeStyle = micDockActive ? '#6ee7b7' : (isHov ? '#34d399' : 'rgba(16, 185, 129, 0.85)');
+    c.stroke();
+
+    // Внутренний контур
+    traceChamfer(c, 22, 22, w - 44, h - 44, 20);
+    c.lineWidth = 1.6;
+    c.strokeStyle = 'rgba(110, 231, 183, 0.32)';
+    c.stroke();
+
+    // Верхний индикатор состояния
+    c.beginPath();
+    c.arc(w * 0.5, 56, 9, 0, Math.PI * 2);
+    c.fillStyle = micDockActive ? '#a7f3d0' : '#10b981';
+    c.fill();
+
+    // Зелёный медальон с иконкой микрофона
+    const cx = w * 0.5;
+    const cy = 200;
+    c.save();
+    c.translate(cx, cy);
+    const halo = c.createRadialGradient(0, 0, 16, 0, 0, 104);
+    halo.addColorStop(0, micDockActive ? 'rgba(52, 211, 153, 0.58)' : 'rgba(16, 185, 129, 0.38)');
+    halo.addColorStop(1, 'rgba(16, 185, 129, 0)');
+    c.fillStyle = halo;
+    c.beginPath();
+    c.arc(0, 0, 104, 0, Math.PI * 2);
+    c.fill();
+
+    c.strokeStyle = micDockActive ? '#a7f3d0' : '#34d399';
+    c.lineWidth = 5;
+    c.setLineDash([28, 12]);
+    c.beginPath();
+    c.arc(0, 0, 82, 0, Math.PI * 2);
+    c.stroke();
+    c.setLineDash([]);
+
+    c.fillStyle = micDockActive ? 'rgba(16, 185, 129, 0.34)' : 'rgba(4, 47, 46, 0.92)';
+    c.beginPath();
+    c.arc(0, 0, 66, 0, Math.PI * 2);
+    c.fill();
+    c.lineWidth = 3.5;
+    c.strokeStyle = '#6ee7b7';
+    c.stroke();
+
+    // Иконка микрофона
+    const iconCol = micDockActive ? '#ecfdf5' : '#a7f3d0';
+    c.fillStyle = iconCol;
+    c.beginPath();
+    if (typeof c.roundRect === 'function') c.roundRect(-18, -40, 36, 50, 18);
+    else traceChamfer(c, -18, -40, 36, 50, 14);
+    c.fill();
+
+    c.strokeStyle = '#064e3b';
+    c.lineWidth = 3;
+    for (let gy = -24; gy <= -4; gy += 10) {
+      c.beginPath();
+      c.moveTo(-11, gy);
+      c.lineTo(11, gy);
+      c.stroke();
+    }
+
+    c.strokeStyle = iconCol;
+    c.lineWidth = 6.5;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.arc(0, -4, 31, 0.12 * Math.PI, 0.88 * Math.PI);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(0, 27);
+    c.lineTo(0, 44);
+    c.moveTo(-20, 44);
+    c.lineTo(20, 44);
+    c.stroke();
+
+    // Дуги звуковой волны при активном микрофоне
+    if (micDockActive) {
+      c.strokeStyle = '#6ee7b7';
+      c.lineWidth = 4;
+      [-1, 1].forEach((side) => {
+        c.beginPath();
+        c.arc(side * 40, -6, 18, side > 0 ? -0.6 : Math.PI - 0.6, side > 0 ? 0.6 : Math.PI + 0.6);
+        c.stroke();
+      });
+    }
+    c.restore();
+
+    // Подписи
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#ecfdf5';
+    c.font = '900 34px "Segoe UI", "Inter", system-ui, sans-serif';
+    c.fillText('МИКРОФОН', cx, 344);
+
+    c.fillStyle = micDockActive ? '#6ee7b7' : '#34d399';
+    c.font = '800 24px "JetBrains Mono", "Consolas", monospace';
+    c.fillText(micDockActive ? 'АКТИВЕН' : 'ГОЛОС ИИ', cx, 396);
+
+    c.restore();
+    micDockTex.needsUpdate = true;
+  }
+
   // Кнопка «ПРОЕКЦИЯ» (источник проекции) на корпусе излучателя: включает/возвращает панель
   const sourceBtn = createProjectionSourceButton({ chromeMat, maxAnisotropy });
   root.add(sourceBtn.group);
@@ -413,6 +626,41 @@ export function createRoboMenuRig({
   const PANEL_BOUNDS = isMobile
     ? { minX: -1.2, maxX: 1.2, minY: -0.6, maxY: 3.2 }
     : { minX: -4.2, maxX: 4.2, minY: -0.6, maxY: 4.0 };
+  function isPolarHiddenStage(stage) {
+    return (
+      stage === STAGES.LOGO_PRELUDE ||
+      stage === STAGES.BEAM_ASCENT || stage === STAGES.WINDOW_FOCUS ||
+      stage === STAGES.WINDOW_RUSH || stage === STAGES.COLLAPSE ||
+      stage === STAGES.LOGO_REVEAL
+    );
+  }
+  let pierAnim = isPolarHiddenStage(state.stage) ? 0.0 : 1.0;
+  function applyPierTransform(val) {
+    const visible = val > 0.004;
+    root.visible = visible;
+    if (!visible) return 0;
+    const pierEase = val * val * (3 - 2 * val);
+    const retract = 1 - pierEase;
+    branchGroup.position.set(0, -0.14 * retract, -0.18 * retract);
+    branchGroup.scale.set(1, 0.35 + 0.65 * pierEase, Math.max(0.001, pierEase));
+
+    const mountT = pierEase <= 0.25 ? 0 : (pierEase - 0.25) / 0.75;
+    const mountEase = mountT * mountT * (3 - 2 * mountT);
+    const mountVisible = mountEase > 0.01;
+    emitterMount.visible = mountVisible;
+    if (mountVisible) {
+      emitterMount.position.set(0, 0.24 - 0.14 * retract - 0.12 * (1 - mountEase), -0.18 * retract + 1.44 * pierEase);
+      emitterMount.scale.setScalar(0.15 + 0.85 * mountEase);
+    }
+    sourceBtn.group.visible = mountVisible;
+    if (mountVisible) {
+      sourceBtn.group.position.set(0, 0.235 - 0.14 * retract - 0.10 * (1 - mountEase), -0.18 * retract + 2.03 * pierEase);
+      sourceBtn.group.scale.setScalar(0.15 + 0.85 * mountEase);
+    }
+    return pierEase;
+  }
+  applyPierTransform(pierAnim);
+
   let deployAnim = shouldShowHudOverlays(state.hasPlayedStartupIntro, state.stage, state.stageTimer) ? 1.0 : 0.0;
   holoAnchor.visible = deployAnim > 0.015;
   let hoveredId = null;
@@ -549,7 +797,7 @@ export function createRoboMenuRig({
   // Raycaster-взаимодействие (мышь + тач, не мешает перетаскиванию OrbitControls)
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2(-99, -99);
-  const pickTargets = [...buttonEntries.map(b => b.capMesh), panelMesh, deployBtnMesh];
+  const pickTargets = [...buttonEntries.map(b => b.capMesh), micDockMesh, panelMesh, deployBtnMesh];
   let pointerDownPos = null;
   let pointerDownBtn = null;
 
@@ -575,13 +823,30 @@ export function createRoboMenuRig({
     pointerNdc.y = -((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
   }
 
-  function pickButton(ev) {
-    if (!root.visible) return null;
+  function pickButtonHit(ev) {
+    if (!root.visible || pierAnim < 0.85) return null;
     updateNdc(ev);
     raycaster.setFromCamera(pointerNdc, camera);
-    const activeTargets = isPanelShown() ? pickTargets : [deployBtnMesh];
+    const activeTargets = isPanelShown()
+      ? (micDockDocked && micDockReveal > 0.35 ? pickTargets : pickTargets.filter((m) => m !== micDockMesh))
+      : [deployBtnMesh];
     const hits = raycaster.intersectObjects(activeTargets, false);
-    return hits.length > 0 ? (hits[0].object.userData.roboButtonId || null) : null;
+    return hits.length > 0 ? hits[0] : null;
+  }
+
+  function pickButton(ev) {
+    const hit = pickButtonHit(ev);
+    return hit ? (hit.object.userData.roboButtonId || null) : null;
+  }
+
+  function getPointerHitWorldPoint(ev, out = new THREE.Vector3()) {
+    const hit = pickButtonHit(ev);
+    if (!hit) return null;
+    out.copy(hit.point);
+    return {
+      id: hit.object.userData.roboButtonId || null,
+      point: out,
+    };
   }
 
   function triggerButtonAction(btnId) {
@@ -596,6 +861,11 @@ export function createRoboMenuRig({
     if (btnId === 'close') {
       isDeployed = false;
       sfx?.playDataTransferSound?.(false);
+      return;
+    }
+    if (btnId === 'assistant-mic-dock') {
+      assistantMicHandler?.();
+      redrawMicDockCanvas(true);
       return;
     }
     if (btnId === 'primary') {
@@ -722,18 +992,20 @@ export function createRoboMenuRig({
   window.addEventListener('pointercancel', finishPointer, { passive: true });
 
   redrawPanelCanvas(true);
+  redrawMicDockCanvas(true);
 
   function update(dt, t) {
     const hudAllowed = shouldShowHudOverlays(state.hasPlayedStartupIntro, state.stage, state.stageTimer);
-    const hideInPolar = (
-      state.stage === STAGES.LOGO_PRELUDE ||
-      state.stage === STAGES.BEAM_ASCENT || state.stage === STAGES.WINDOW_FOCUS ||
-      state.stage === STAGES.WINDOW_RUSH || state.stage === STAGES.COLLAPSE ||
-      state.stage === STAGES.LOGO_REVEAL
-    );
-    root.visible = !hideInPolar;
+    const hideInPolar = isPolarHiddenStage(state.stage);
+    const targetPier = hideInPolar ? 0.0 : 1.0;
+    const pierRate = hideInPolar ? 6.5 : 3.2;
+    pierAnim += (targetPier - pierAnim) * (1 - Math.exp(-pierRate * Math.min(dt, 0.1)));
+    if (hideInPolar && pierAnim < 0.004) pierAnim = 0;
+    else if (!hideInPolar && pierAnim > 0.998) pierAnim = 1;
+
+    const pierEase = applyPierTransform(pierAnim);
     if (!root.visible) {
-      if (!hudAllowed) {
+      if (!hudAllowed || hideInPolar) {
         deployAnim = 0;
         holoAnchor.visible = false;
       }
@@ -741,7 +1013,7 @@ export function createRoboMenuRig({
     }
 
     // Появление/скрытие по интро и стадиям — прежнее плавное «выдвижение»; закрытие пользователем — растворение песком
-    const targetDeploy = hudAllowed ? 1.0 : 0.0;
+    const targetDeploy = (!hideInPolar && hudAllowed && pierEase > 0.85) ? 1.0 : 0.0;
     deployAnim += (targetDeploy - deployAnim) * (1 - Math.exp(-7.5 * dt));
     dissolveP = stepDissolveProgress(dissolveP, dt, isDeployed ? -1 : 1, isDeployed ? 1.0 : 1.4);
     const dissolveEased = easeDissolve(dissolveP);
@@ -796,6 +1068,31 @@ export function createRoboMenuRig({
         b.capMat.opacity = (b.hoverAmount * 0.16 + b.pressAmount * 0.14) * alive;
         b.rimMat.opacity = (0.38 + b.hoverAmount * 0.52) * alive;
       }
+
+      // Плавное раскрытие и синхронизация зелёной боковой кнопки микрофона на панели
+      const targetDock = micDockDocked ? 1 : 0;
+      micDockReveal += (targetDock - micDockReveal) * (1 - Math.exp(-8.0 * dt));
+      if (micDockReveal < 0.008 && !micDockDocked) micDockReveal = 0;
+      if (micDockFlash > 0) micDockFlash = Math.max(0, micDockFlash - dt * 2.4);
+      const dockAlive = micDockReveal * eased * (1 - dissolveEased);
+      micDockGroup.visible = dockAlive > 0.015;
+      if (micDockGroup.visible) {
+        const dockEase = micDockReveal * micDockReveal * (3 - 2 * micDockReveal);
+        const isHov = hoveredId === 'assistant-mic-dock';
+        const isPrs = pressedId === 'assistant-mic-dock';
+        micDockGroup.position.set(
+          panelW * 0.5 + (micDockW * 0.5 + 0.14) * dockEase,
+          0,
+          0.014 + (isHov ? 0.05 : 0) - (isPrs ? 0.035 : 0)
+        );
+        micDockGroup.scale.set(0.18 + 0.82 * dockEase, 0.25 + 0.75 * dockEase, 1);
+        micDockMat.opacity = 0.96 * dockAlive;
+        const activePulse = micDockActive ? (0.14 + 0.10 * Math.sin(t * 5.2)) : 0;
+        micDockHoverMat.opacity = Math.min(0.65, ((isHov ? 0.18 : 0) + (isPrs ? 0.14 : 0) + activePulse + micDockFlash * 0.45) * dockAlive);
+        micDockRimMat.opacity = Math.min(1, (0.55 + (isHov ? 0.40 : 0) + (micDockActive ? 0.25 : 0) + micDockFlash * 0.4) * dockAlive);
+        micBridgeMat.opacity = (0.58 + 0.22 * Math.sin(t * 4.5)) * dockAlive;
+        redrawMicDockCanvas();
+      }
       redrawPanelCanvas();
     }
 
@@ -806,6 +1103,28 @@ export function createRoboMenuRig({
     });
   }
 
+  const _micDockWorldTmp = new THREE.Vector3();
+  function getMicDockWorldPosition(out = new THREE.Vector3()) {
+    panelPivot.updateMatrixWorld(true);
+    _micDockWorldTmp.set(micDockLocalX, 0, 0.02);
+    return out.copy(_micDockWorldTmp).applyMatrix4(panelPivot.matrixWorld);
+  }
+
+  function setAssistantMicState({ docked, active } = {}) {
+    if (typeof docked === 'boolean') {
+      if (docked && !micDockDocked) micDockFlash = 1.0;
+      micDockDocked = docked;
+    }
+    if (typeof active === 'boolean') {
+      micDockActive = active;
+    }
+    redrawMicDockCanvas(true);
+  }
+
+  function setAssistantMicHandler(fn) {
+    assistantMicHandler = typeof fn === 'function' ? fn : null;
+  }
+
   return {
     root,
     branchGroup,
@@ -813,6 +1132,16 @@ export function createRoboMenuRig({
     setProjectorModule,
     getProjectorModule: () => activeProjectorModule,
     setDeployed: (val) => { isDeployed = Boolean(val); },
+    getMicDockWorldPosition,
+    setAssistantMicState,
+    setAssistantMicHandler,
+    isAssistantMicDocked: () => micDockDocked,
+    isHoveringActionButton: () => Boolean(hoveredId && hoveredId !== 'panel-drag'),
+    isActionButtonAtEvent: (ev) => {
+      const id = pickButton(ev);
+      return Boolean(id && id !== 'panel-drag');
+    },
+    getPointerHitWorldPoint,
     // Без принудительной перерисовки: холст панели обновляется, только если изменилось то, что на нём нарисовано
     sync: () => redrawPanelCanvas(),
     update,

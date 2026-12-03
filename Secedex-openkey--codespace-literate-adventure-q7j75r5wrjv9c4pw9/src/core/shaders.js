@@ -36,12 +36,12 @@ export const CinemaOpticsShader = {
       }
 
       if (uAnamorphic > 0.001) {
-        vec3 s1 = texture2D(tDiffuse, clamp(vUv + vec2(0.008, 0.0), 0.0, 1.0)).rgb;
-        vec3 s2 = texture2D(tDiffuse, clamp(vUv - vec2(0.008, 0.0), 0.0, 1.0)).rgb;
-        vec3 s3 = texture2D(tDiffuse, clamp(vUv + vec2(0.018, 0.0), 0.0, 1.0)).rgb;
-        vec3 s4 = texture2D(tDiffuse, clamp(vUv - vec2(0.018, 0.0), 0.0, 1.0)).rgb;
-        vec3 bright = max(vec3(0.0), (s1 + s2 + s3 + s4) * 0.25 - vec3(1.18));
-        col += bright * vec3(0.32, 0.72, 1.0) * uAnamorphic;
+        vec3 p1 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv + vec2(0.0020, 0.0), 0.0, 1.0)).rgb - vec3(1.95));
+        vec3 m1 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - vec2(0.0020, 0.0), 0.0, 1.0)).rgb - vec3(1.95));
+        vec3 p2 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv + vec2(0.0050, 0.0), 0.0, 1.0)).rgb - vec3(1.95));
+        vec3 m2 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - vec2(0.0050, 0.0), 0.0, 1.0)).rgb - vec3(1.95));
+        vec3 acc = (p1 + m1) * 0.25 + (p2 + m2) * 0.15;
+        col += (acc / (vec3(1.0) + acc * 0.5)) * vec3(0.32, 0.72, 1.0) * uAnamorphic;
       }
 
       float vig = 1.0 - smoothstep(0.26, 0.92, distSq) * uVignette;
@@ -81,14 +81,11 @@ export function createBufferZoneEnergyMat(colorHex = 0x38bdf8, flowDir = 1.0) {
       varying vec2 vUv;
       varying vec3 vPos;
       void main() {
-        float gridX = smoothstep(0.92, 0.99, abs(sin(vPos.x * 9.5)));
-        float gridY = smoothstep(0.92, 0.99, abs(sin(vPos.y * 9.5)));
-        float diagWave = pow(0.5 + 0.5 * sin((vPos.x * uFlowDir * 4.2 + vPos.y * 4.6) - uTime * 3.8), 4.0);
-        float rim = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-        float chev = pow(0.5 + 0.5 * sin((vPos.y * 7.5 - abs(vPos.x) * 3.0 * uFlowDir) - uTime * 4.5), 6.0);
-        vec3 col = mix(uColor, vec3(0.88, 0.97, 1.0), clamp(diagWave * 0.65 + chev * 0.45, 0.0, 1.0));
-        float alpha = (0.14 + (gridX + gridY) * 0.12 + diagWave * 0.24 + chev * 0.22) * (0.45 + uPulse * 0.75) * (0.4 + 0.6 * rim);
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.78));
+        float softWave = 0.5 + 0.5 * sin((vPos.x * uFlowDir * 1.4 + vPos.y * 1.6) - uTime * 2.2);
+        float rim = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
+        vec3 col = mix(uColor, vec3(0.76, 0.92, 1.0), softWave * 0.35);
+        float alpha = (0.14 + softWave * 0.16) * (0.45 + uPulse * 0.65) * (0.4 + 0.6 * rim);
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.48));
       }
     `,
     transparent: true,
@@ -273,22 +270,86 @@ export function createGpuCloudMat(cloudOrbTex) {
   });
 }
 
+export function applyPbrSpecularAntiAliasing(
+  material,
+  {
+    minRoughness = 0.16,
+    varianceScale = 1.65,
+    maxKernelRoughness2 = 0.22,
+    specShoulder = 0.36,
+  } = {}
+) {
+  material.extensions = { ...(material.extensions || {}), derivatives: true };
+  const cacheTag = `specAA_${minRoughness.toFixed(3)}_${varianceScale.toFixed(2)}_${maxKernelRoughness2.toFixed(2)}_${specShoulder.toFixed(2)}`;
+  material.userData.specularAAConfig = { minRoughness, varianceScale, maxKernelRoughness2, specShoulder };
+  material.customProgramCacheKey = () => cacheTag;
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSpecAaMinRough = { value: minRoughness };
+    shader.uniforms.uSpecAaVarScale = { value: varianceScale };
+    shader.uniforms.uSpecAaMaxK2 = { value: maxKernelRoughness2 };
+    shader.uniforms.uSpecShoulder = { value: specShoulder };
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uSpecAaMinRough;
+uniform float uSpecAaVarScale;
+uniform float uSpecAaMaxK2;
+uniform float uSpecShoulder;`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+vec3 specAaDGeoX = dFdx( nonPerturbedNormal );
+vec3 specAaDGeoY = dFdy( nonPerturbedNormal );
+float specAaGeoVar = dot( specAaDGeoX, specAaDGeoX ) + dot( specAaDGeoY, specAaDGeoY );
+float specAaNrmVar = 0.0;
+#ifdef USE_NORMALMAP
+vec3 specAaDNrmX = dFdx( normal );
+vec3 specAaDNrmY = dFdy( normal );
+specAaNrmVar = dot( specAaDNrmX, specAaDNrmX ) + dot( specAaDNrmY, specAaDNrmY );
+#endif
+float specAaKernel2 = min( uSpecAaVarScale * max( specAaGeoVar, specAaNrmVar * 0.62 ), uSpecAaMaxK2 );
+roughnessFactor = clamp( sqrt( roughnessFactor * roughnessFactor + specAaKernel2 ), uSpecAaMinRough, 1.0 );`
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+float specPeakDir = max( max( reflectedLight.directSpecular.r, reflectedLight.directSpecular.g ), reflectedLight.directSpecular.b );
+float specPeakInd = max( max( reflectedLight.indirectSpecular.r, reflectedLight.indirectSpecular.g ), reflectedLight.indirectSpecular.b );
+float specPeakSum = specPeakDir + specPeakInd;
+if ( specPeakSum > 0.0005 && uSpecShoulder > 0.0 ) {
+  float specCompressed = specPeakSum / ( 1.0 + specPeakSum * uSpecShoulder );
+  float specRatio = specCompressed / specPeakSum;
+  reflectedLight.directSpecular *= specRatio;
+  reflectedLight.indirectSpecular *= specRatio;
+}`
+      );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
 export function createCubeGlassMat(frontSideOnly = false) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uBaseColor: { value: new THREE.Color(0x131c36) },
-      uTintColor: { value: new THREE.Color(0x4c1d95) },
-      uRimColor: { value: new THREE.Color(0x7dd3fc) },
-      uSpecDir: { value: new THREE.Vector3(0.45, 0.72, 0.53).normalize() },
+      uBaseColor: { value: new THREE.Color(0x0b1326) },
+      uTintColor: { value: new THREE.Color(0x172554) },
+      uRimColor: { value: new THREE.Color(0x5cc8ff) },
+      uSpecDir: { value: new THREE.Vector3(0.42, 0.76, 0.50).normalize() },
     },
     vertexShader: `
       varying vec3 vNormalView;
       varying vec3 vViewDir;
+      varying vec3 vWorldNormal;
       varying vec2 vUv;
       void main() {
         vUv = uv;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         vNormalView = normalize(normalMatrix * normal);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
         vViewDir = normalize(-mvPosition.xyz);
         gl_Position = projectionMatrix * mvPosition;
       }
@@ -300,38 +361,43 @@ export function createCubeGlassMat(frontSideOnly = false) {
       uniform vec3 uSpecDir;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
+      varying vec3 vWorldNormal;
       varying vec2 vUv;
       void main() {
         vec3 n = normalize(vNormalView);
         vec3 v = normalize(vViewDir);
-        float ndotv = abs(dot(n, v));
-        float fresnel = pow(1.0 - clamp(ndotv, 0.0, 1.0), 3.0);
+        float ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
 
-        // Быстрая полированная фаска по периметру бронестекла (без дорогого exp/pow на каждый пиксель)
-        float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-        float bevelBand = (1.0 - smoothstep(0.0, 0.038, edgeDist)) * 0.42;
-        float innerBevelLine = (1.0 - smoothstep(0.0, 0.012, abs(edgeDist - 0.036))) * 0.28;
+        // Физическое просветлённое кварцевое бронестекло (аппроксимация Шлика R0 = 0.035 без пересвета)
+        float oneMinusV = 1.0 - ndotv;
+        float oneMinusV2 = oneMinusV * oneMinusV;
+        float fresnel = 0.035 + 0.34 * (oneMinusV2 * oneMinusV2);
 
-        // Студийный блик на стекле, чтобы грани читались как плотный материал
-        vec3 halfVec = normalize(uSpecDir + v);
-        float ndoth = max(abs(dot(n, halfVec)), 0.0);
-        float spec2 = ndoth * ndoth;
-        float spec8 = spec2 * spec2;
-        float spec = spec8 * spec8 * spec8 * spec8 * 0.48;
+        // Округлый SDF-контур посадки стекла с производной fwidth (без диагональных заломов в углах и без лесенок)
+        vec2 p = abs(vUv - 0.5);
+        float cornerSdf = length(max(p - vec2(0.415), 0.0)) + min(max(p.x - 0.415, p.y - 0.415), 0.0);
+        float fw = max(fwidth(cornerSdf), 0.0015);
+        float perimeterSeal = smoothstep(-0.048, 0.032 + fw * 1.5, cornerSdf) * 0.24;
 
-        vec3 glassBody = mix(uBaseColor, uTintColor, 0.32 + fresnel * 0.25);
-        vec3 col = mix(glassBody, uRimColor, clamp(fresnel * 0.55 + innerBevelLine, 0.0, 0.85));
-        col += vec3(0.86, 0.94, 1.0) * (spec + innerBevelLine * 0.35);
+        // Мягкое сферическое шелковистое отражение верхнего купола (широкий косинусный градиент без жёсткого блика)
+        vec3 hVec = normalize(v + uSpecDir);
+        float softCoat = pow(clamp(dot(n, hVec), 0.0, 1.0), 14.0) * 0.085;
+        float skyGrad = clamp(vWorldNormal.y * 0.5 + 0.5, 0.0, 1.0);
 
-        // Прозрачный центр (чтобы договор читался идеально) и плотная стеклянная кромка
-        float alpha = clamp(0.045 + fresnel * 0.24 + bevelBand * 0.28 + spec * 0.32, 0.0, 0.52);
-        gl_FragColor = vec4(col, alpha);
+        vec3 glassBody = mix(uBaseColor, uTintColor, 0.24 + skyGrad * 0.28);
+        vec3 reflCol = mix(glassBody, uRimColor, clamp(fresnel * 0.58 + perimeterSeal * 0.42 + softCoat, 0.0, 0.52));
+        // Плавное сдерживание яркости цветоотражения на стекле
+        reflCol = reflCol / (vec3(1.0) + reflCol * 0.28);
+
+        float alpha = clamp(0.026 + fresnel * 0.20 + perimeterSeal * 0.20 + softCoat * 0.35, 0.0, 0.26);
+        gl_FragColor = vec4(reflCol, alpha);
       }
     `,
     transparent: true,
     blending: THREE.NormalBlending,
     depthWrite: false,
     side: frontSideOnly ? THREE.FrontSide : THREE.DoubleSide,
+    extensions: { derivatives: true },
   });
 }
 
@@ -367,11 +433,12 @@ export function createTunnelPulseLinesMat(tunnelLen = 96) {
       varying float vNormZ;
       varying float vParity;
       void main() {
-        float depthFade = max(0.10, 1.0 - vNormZ * 0.92);
-        float wave = pow(0.5 + 0.5 * sin(vNormZ * 15.70796 - uTime * uPulseSpeed * 2.4), 4.0);
+        float depthFade = pow(clamp(1.0 - vNormZ * 1.65, 0.0, 1.0), 1.8);
+        float activeFade = smoothstep(1.02, 1.22, uBoost);
+        float wave = pow(0.5 + 0.5 * sin(vNormZ * 15.70796 - uTime * uPulseSpeed * 2.4), 3.0);
         vec3 baseCol = mix(uColorCyan, uColorViolet, vParity);
-        vec3 col = mix(baseCol, uColorHot, smoothstep(0.55, 0.92, wave));
-        float alpha = min(0.95, depthFade * (0.28 + wave * 0.68 * uBoost));
+        vec3 col = mix(baseCol, uColorHot, smoothstep(0.55, 0.94, wave));
+        float alpha = min(0.68, depthFade * activeFade * (0.20 + wave * 0.48 * uBoost));
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -413,11 +480,9 @@ export function createTunnelTickerMat(tickerTex, tunnelLen = 48) {
       void main() {
         vec2 sampleUv = vec2(fract(vUv.x + uScroll * vScrollDir), vUv.y);
         vec4 tex = texture2D(uMap, sampleUv);
-        // Микро-пиксельная матрица цифровой строки и плавное затухание вдаль туннеля
-        float ledMask = 0.88 + 0.12 * sin(sampleUv.x * 1800.0) * sin(sampleUv.y * 56.0);
         float depthFade = pow(max(0.06, 1.0 - vDepth * 0.88), 1.25);
-        float boostGlow = 1.08 + 0.28 * uBoost;
-        vec3 col = tex.rgb * ledMask * boostGlow * depthFade;
+        float boostGlow = 1.04 + 0.22 * uBoost;
+        vec3 col = tex.rgb * boostGlow * depthFade;
         float alpha = clamp(tex.a * (0.28 + 0.72 * depthFade), 0.0, 0.98);
         if (alpha < 0.02) discard;
         gl_FragColor = vec4(col, alpha);
@@ -459,9 +524,12 @@ export function createSpatialCoordGridMat() {
 
       float gridLine(vec2 coord, float scale, float lineWidth) {
         vec2 p = coord / scale;
-        vec2 grid = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), vec2(0.0005));
-        float line = min(grid.x, grid.y);
-        return 1.0 - smoothstep(lineWidth * 0.5, lineWidth * 1.45, line);
+        vec2 fwp = max(fwidth(p), vec2(0.0005));
+        // Поосевое затухание Найквиста: убирает горизонтальную «лестницу света» и муар под острым углом при зуме
+        vec2 nyquistFade = 1.0 - smoothstep(vec2(0.18), vec2(0.42), fwp);
+        vec2 grid = abs(fract(p - 0.5) - 0.5) / fwp;
+        vec2 lineXY = (1.0 - smoothstep(lineWidth * 0.5, lineWidth * 1.45, grid)) * nyquistFade;
+        return max(lineXY.x, lineXY.y);
       }
 
       void main() {
@@ -472,28 +540,31 @@ export function createSpatialCoordGridMat() {
         float farFade = 1.0 - smoothstep(14.0, 56.0, dist);
         if (farFade <= 0.002) discard;
 
-        // Мелкая (1.0 ед.) и крупная (4.0 ед.) координатные сетки с GPU-антиалиасингом
+        // Мелкая (1.0 ед.) и крупная (4.0 ед.) координатные сетки с поосевым антиалиасингом
         float minor = gridLine(xz, 1.0, 0.85) * 0.30;
         float major = gridLine(xz, 4.0, 1.10) * 0.72;
 
-        // Тонкие перекрестия "+" в узлах крупной координатной сетки
+        // Тонкие перекрестия "+" в узлах крупной координатной сетки (раздельные производные по X и Z)
         vec2 cell = fract((xz + 2.0) / 4.0) - 0.5;
         vec2 cellUnits = abs(cell * 4.0);
-        float fw = max(fwidth(xz.x), fwidth(xz.y));
-        float crossH = (1.0 - smoothstep(fw * 0.9, fw * 2.1, cellUnits.y)) * (1.0 - smoothstep(0.18, 0.24, cellUnits.x));
-        float crossV = (1.0 - smoothstep(fw * 0.9, fw * 2.1, cellUnits.x)) * (1.0 - smoothstep(0.18, 0.24, cellUnits.y));
-        float nodeCross = max(crossH, crossV) * 0.65;
+        vec2 fwXZ = max(fwidth(xz), vec2(0.001));
+        float crossFade = 1.0 - smoothstep(0.55, 1.45, max(fwXZ.x, fwXZ.y));
+        float crossH = (1.0 - smoothstep(fwXZ.y * 0.9, fwXZ.y * 2.1, cellUnits.y)) * (1.0 - smoothstep(0.18, 0.24, cellUnits.x));
+        float crossV = (1.0 - smoothstep(fwXZ.x * 0.9, fwXZ.x * 2.1, cellUnits.x)) * (1.0 - smoothstep(0.18, 0.24, cellUnits.y));
+        float nodeCross = max(crossH, crossV) * 0.65 * crossFade;
 
-        // Координатные оси X и Z
-        float axisX = 1.0 - smoothstep(fw * 1.1, fw * 2.6, abs(xz.y));
-        float axisZ = 1.0 - smoothstep(fw * 1.1, fw * 2.6, abs(xz.x));
+        // Координатные оси X и Z (с собственной шириной пикселя по каждой оси)
+        float axisX = (1.0 - smoothstep(fwXZ.y * 1.1, fwXZ.y * 2.6, abs(xz.y))) * (1.0 - smoothstep(0.8, 2.4, fwXZ.y));
+        float axisZ = (1.0 - smoothstep(fwXZ.x * 1.1, fwXZ.x * 2.6, abs(xz.x))) * (1.0 - smoothstep(0.8, 2.4, fwXZ.x));
         float axes = max(axisX, axisZ) * 0.55;
 
         // Едва заметные дальномерные координатные кольца вокруг платформы
-        float rRing1 = 1.0 - smoothstep(fw * 1.4, fw * 3.0, abs(dist - 9.5));
-        float rRing2 = 1.0 - smoothstep(fw * 1.4, fw * 3.0, abs(dist - 19.0));
-        float rRing3 = 1.0 - smoothstep(fw * 1.4, fw * 3.0, abs(dist - 32.0));
-        float rings = (rRing1 * 0.55 + rRing2 * 0.38 + rRing3 * 0.22);
+        float fwDist = max(fwidth(dist), 0.001);
+        float ringFade = 1.0 - smoothstep(0.9, 2.5, fwDist);
+        float rRing1 = 1.0 - smoothstep(fwDist * 1.4, fwDist * 3.0, abs(dist - 9.5));
+        float rRing2 = 1.0 - smoothstep(fwDist * 1.4, fwDist * 3.0, abs(dist - 19.0));
+        float rRing3 = 1.0 - smoothstep(fwDist * 1.4, fwDist * 3.0, abs(dist - 32.0));
+        float rings = (rRing1 * 0.55 + rRing2 * 0.38 + rRing3 * 0.22) * ringFade;
 
         // Деликатная радарная координатная волна от центра платформы
         float waveR = mod(uTime * 3.6, 52.0);
@@ -624,6 +695,78 @@ export function createSpaceFlightWarpMat() {
     side: THREE.DoubleSide,
     fog: false,
     toneMapped: false,
+  });
+}
+
+// Широкие переливающиеся диагональные фиолетово-белые полосы на столбах и гранях куба (импульс снизу вверх раз в 3 с, непрозрачный небесно-голубой)
+export function createCubePillarPulseMat(cubeHalf = 2.175) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uCubeHalf: { value: cubeHalf },
+      uIntensity: { value: 1.0 },
+    },
+    vertexShader: `
+      uniform float uCubeHalf;
+      varying vec2 vUv;
+      varying float vCubeY;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vCubeY = clamp((position.y + uCubeHalf) / max(0.001, uCubeHalf * 2.0), 0.0, 1.0);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalView = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying float vCubeY;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+
+      void main() {
+        // Импульс снизу вверх раз в 3 секунды: ~1.4 с пробег, затем пауза. Ранний discard вне окна экономит fillrate
+        float cycle = fract(uTime / 3.0);
+        const float RUN = 0.47;
+        if (cycle > RUN || uIntensity <= 0.01) discard;
+        float wavePos = mix(-0.34, 1.42, cycle / RUN);
+        float dWave = vCubeY - wavePos;
+        float sweepEnv = smoothstep(-0.40, -0.02, dWave) * smoothstep(0.28, 0.0, dWave);
+        if (sweepEnv <= 0.005 || uIntensity <= 0.01) discard;
+
+        // Бесшовные широкие диагональные полосы ~45° вокруг всего сечения столба/грани
+        float diagPhase = vUv.x * 6.2831853 + vUv.y * 4.25 - uTime * 3.14159265;
+        float band = 0.5 + 0.5 * sin(diagPhase);
+        float violetStripe = smoothstep(0.16, 0.58, band);
+        float whiteStripe = smoothstep(0.64, 0.92, band);
+
+        // Перламутровый фиолетово-белый перелив вдоль диагонали и под углом взгляда
+        float iridShift = 0.5 + 0.5 * sin(diagPhase * 0.5 + vCubeY * 4.5 + uTime * 2.4);
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.0);
+        vec3 colSky = vec3(0.220, 0.741, 0.973);   // #38bdf8
+        vec3 colSkyLight = vec3(0.490, 0.827, 0.988); // #7dd3fc
+        vec3 colViolet = vec3(0.48, 0.20, 0.96);
+        vec3 colWhite = vec3(0.98, 0.96, 1.00);
+        vec3 col = mix(colSky, colSkyLight, clamp(iridShift * 0.8 + fresnel * 0.35, 0.0, 1.0));
+        col = mix(col, colViolet, clamp(violetStripe * 0.55, 0.0, 1.0) * (1.0 - whiteStripe));
+        col = mix(col, colWhite, clamp(whiteStripe * 0.85 + fresnel * 0.15, 0.0, 1.0));
+
+        // Плотный непрозрачный перелив: жёсткая отсечка слабых краёв вместо полупрозрачности
+        if (sweepEnv * (0.30 + 0.70 * violetStripe) < 0.22) discard;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    transparent: false,
+    blending: THREE.NormalBlending,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
 }
 

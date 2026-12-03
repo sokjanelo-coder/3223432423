@@ -1,191 +1,216 @@
 import * as THREE from 'three';
 import { CUBE_SIZE, CUBE_HALF } from '../config/constants.js';
-import { configureCrispTexture, configureUiTextTexture, heightCanvasToNormalTex } from '../core/textures.js';
+import {
+  configureCrispTexture,
+  createPbrOrmTexture,
+  heightFloatFieldToNormalTex,
+  sampleTileableSimplex2D,
+} from '../core/textures.js';
 import { prepareGeometry, mergePreparedGeometries, createChamferedBoxGeometry, seg } from '../core/geometryMerge.js';
-import { createCubeGlassMat } from '../core/shaders.js';
+import { applyPbrSpecularAntiAliasing, createCubeGlassMat, createCubePillarPulseMat } from '../core/shaders.js';
 import { createRearTunnel } from './environment.js';
 
-function createCubeReactorMaps(maxAnisotropy) {
-  const physSize = 256;
+function smoothstep01(edge0, edge1, x) {
+  const t = Math.min(1, Math.max(0, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function roundedBoxSdf2D(px, py, hx, hy, r) {
+  const qx = Math.abs(px) - hx + r;
+  const qy = Math.abs(py) - hy + r;
+  const outDist = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
+  const inDist = Math.min(Math.max(qx, qy), 0);
+  return outDist + inDist - r;
+}
+
+function applyTriplanarUv(geo, tileSize = 3.2) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();
+  g.computeVertexNormals();
+  const pos = g.getAttribute('position');
+  const norm = g.getAttribute('normal');
+  const inv = 1 / Math.max(0.1, tileSize);
+  const uvArr = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i));
+    const ay = Math.abs(norm.getY(i));
+    const az = Math.abs(norm.getZ(i));
+    if (ay >= ax && ay >= az) {
+      uvArr[i * 2] = px * inv + 0.5;
+      uvArr[i * 2 + 1] = pz * inv + 0.5;
+    } else if (ax >= az) {
+      uvArr[i * 2] = pz * inv + 0.5;
+      uvArr[i * 2 + 1] = py * inv + 0.5;
+    } else {
+      uvArr[i * 2] = px * inv + 0.5;
+      uvArr[i * 2 + 1] = py * inv + 0.5;
+    }
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  return g;
+}
+
+/**
+ * Генерирует физически корректный PBR-набор бронеплит реактора куба без 8-битных ступенек Canvas2D:
+ * - colorTex: анодированный PVD-титан с бесшовным Simplex-микрозерном (удалены нарисованные 2D белые блики);
+ * - normalTex: плавные многотексельные SDF-фаски + микрозерно сплава FlakesTexture (без 1px лесенок Собеля);
+ * - ormTex: единая упакованная карта R=AO, G=Roughness, B=Metalness (заменяет отдельные карты, даёт Specular Occlusion в швах;
+ *   шумящая диагональными лесенками emissiveMap удалена для чистоты отражений и экономии выборки текстур).
+ */
+export function createCubeReactorMaps(maxAnisotropy = 4) {
   const size = 512;
-  const s = physSize / size;
-  const colC = document.createElement('canvas'); colC.width = colC.height = physSize;
-  const colCtx = colC.getContext('2d'); colCtx.scale(s, s);
-  const bumpC = document.createElement('canvas'); bumpC.width = bumpC.height = physSize;
-  const bumpCtx = bumpC.getContext('2d'); bumpCtx.scale(s, s);
-  const roughC = document.createElement('canvas'); roughC.width = roughC.height = physSize;
-  const roughCtx = roughC.getContext('2d'); roughCtx.scale(s, s);
-  const emC = document.createElement('canvas'); emC.width = emC.height = physSize;
-  const emCtx = emC.getContext('2d'); emCtx.scale(s, s);
+  const invSize = 1 / size;
+  const step = size / 4; // 128 текселей на бронеплиту
+  const halfStep = step * 0.5;
 
-  // Монументальные литые бронеплиты с глубокими швами, заклёпками, светотенью и сатиновым контрастом
-  colCtx.fillStyle = '#0c1222'; colCtx.fillRect(0, 0, size, size);
-  bumpCtx.fillStyle = '#484848'; bumpCtx.fillRect(0, 0, size, size);
-  roughCtx.fillStyle = '#929292'; roughCtx.fillRect(0, 0, size, size);
-  emCtx.fillStyle = '#000000'; emCtx.fillRect(0, 0, size, size);
+  const colorBytes = new Uint8Array(size * size * 4);
+  const heightField = new Float32Array(size * size);
+  const aoField = new Float32Array(size * size);
+  const roughField = new Float32Array(size * size);
+  const metalField = new Float32Array(size * size);
 
-  for (let i = 0; i < 800; i++) {
-    const v = 18 + Math.floor(Math.random() * 26);
-    colCtx.fillStyle = `rgba(${v + 14}, ${v + 22}, ${v + 40}, 0.30)`;
-    colCtx.fillRect(Math.random() * size, Math.random() * size, 12 + Math.random() * 44, 1.4);
-  }
-  for (let i = 0; i < 360; i++) {
-    const g = 70 + Math.floor(Math.random() * 60);
-    bumpCtx.fillStyle = `rgba(${g}, ${g}, ${g}, 0.25)`;
-    bumpCtx.fillRect(Math.random() * size, Math.random() * size, 6 + Math.random() * 18, 1.5);
-  }
+  for (let y = 0; y < size; y++) {
+    const v = y * invSize;
+    const row = Math.floor(y / step);
+    const ly = y - row * step;
+    const cy = ly - halfStep;
 
-  const step = size / 4;
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 4; c++) {
-      const px = c * step, py = r * step, pad = 7;
+    for (let x = 0; x < size; x++) {
+      const u = x * invSize;
+      const col = Math.floor(x / step);
+      const lx = x - col * step;
+      const cx = lx - halfStep;
+      const idx = y * size + x;
+      const isAlt = ((row + col) & 1) === 0;
 
-      // Глубокий руст между массивными бронеплитами
-      colCtx.strokeStyle = 'rgba(2, 5, 12, 0.98)';
-      colCtx.lineWidth = 9;
-      colCtx.strokeRect(px, py, step, step);
-      bumpCtx.strokeStyle = '#060606'; bumpCtx.lineWidth = 10; bumpCtx.strokeRect(px, py, step, step);
-      roughCtx.strokeStyle = '#d8d8d8'; roughCtx.lineWidth = 10; roughCtx.strokeRect(px, py, step, step);
+      // Бесшовная многомасштабная фактура дробеструйного титана (Simplex Noise)
+      const macroCloud = sampleTileableSimplex2D(u, v, 4);
+      const midGrain = sampleTileableSimplex2D(u * 0.7, v, 16);
+      const microGrain = sampleTileableSimplex2D(u, v, 40);
+      const alloyNoise = macroCloud * 0.45 + midGrain * 0.35 + microGrain * 0.20;
 
-      // Градиент литого объёма внутри каждой бронеплиты
-      const isAlt = (r + c) % 2 === 0;
-      const plateGrad = colCtx.createLinearGradient(px, py, px + step, py + step);
-      plateGrad.addColorStop(0, isAlt ? '#2a3a5e' : '#202f50');
-      plateGrad.addColorStop(0.55, isAlt ? '#1d2b49' : '#16213c');
-      plateGrad.addColorStop(1, isAlt ? '#121b33' : '#0e162a');
-      colCtx.fillStyle = plateGrad;
-      colCtx.fillRect(px + pad, py + pad, step - pad * 2, step - pad * 2);
+      // Плавная косинусная фаска межплитного шва шириной 7 текселей (ноль 1px ступенек)
+      const edgeDist = Math.min(Math.min(lx, step - lx), Math.min(ly, step - ly));
+      const plateRaise = smoothstep01(2.2, 9.2, edgeDist);
 
-      // Световая верхняя/левая и теневая нижняя/правая фаски
-      colCtx.strokeStyle = 'rgba(203, 213, 225, 0.56)';
-      colCtx.lineWidth = 2.4;
-      colCtx.beginPath();
-      colCtx.moveTo(px + pad + 1, py + step - pad - 1);
-      colCtx.lineTo(px + pad + 1, py + pad + 1);
-      colCtx.lineTo(px + step - pad - 1, py + pad + 1);
-      colCtx.stroke();
+      let hVal = 0.14 + plateRaise * (isAlt ? 0.64 : 0.56) + alloyNoise * 0.018;
+      let aoVal = 0.36 + plateRaise * 0.64;
+      let roughVal = (1 - plateRaise) * 0.84 + plateRaise * ((isAlt ? 0.42 : 0.47) - alloyNoise * 0.035);
+      let metalVal = (1 - plateRaise) * 0.20 + plateRaise * (isAlt ? 0.84 : 0.78);
 
-      colCtx.strokeStyle = 'rgba(4, 7, 16, 0.88)';
-      colCtx.lineWidth = 3;
-      colCtx.beginPath();
-      colCtx.moveTo(px + step - pad - 1, py + pad + 1);
-      colCtx.lineTo(px + step - pad - 1, py + step - pad - 1);
-      colCtx.lineTo(px + pad + 1, py + step - pad - 1);
-      colCtx.stroke();
+      // Базовый глубокий графитово-титановый оттенок без искусственных белых полос
+      let baseR = isAlt ? 25 : 20;
+      let baseG = isAlt ? 37 : 30;
+      let baseB = isAlt ? 60 : 50;
 
-      bumpCtx.fillStyle = isAlt ? '#e8e8e8' : '#c6c6c6';
-      bumpCtx.fillRect(px + pad + 2, py + pad + 2, step - pad * 2 - 4, step - pad * 2 - 4);
-      bumpCtx.strokeStyle = '#909090'; bumpCtx.lineWidth = 3;
-      bumpCtx.strokeRect(px + pad + 2, py + pad + 2, step - pad * 2 - 4, step - pad * 2 - 4);
-
-      roughCtx.fillStyle = isAlt ? '#525252' : '#848484';
-      roughCtx.fillRect(px + pad + 2, py + pad + 2, step - pad * 2 - 4, step - pad * 2 - 4);
-
-      [[px + 14, py + 14], [px + step - 14, py + 14], [px + 14, py + step - 14], [px + step - 14, py + step - 14]].forEach(([bx, by]) => {
-        colCtx.fillStyle = '#040710'; colCtx.beginPath(); colCtx.arc(bx, by, 4.2, 0, Math.PI * 2); colCtx.fill();
-        colCtx.fillStyle = '#cbd5e1'; colCtx.beginPath(); colCtx.arc(bx - 0.5, by - 0.5, 2.3, 0, Math.PI * 2); colCtx.fill();
-        bumpCtx.fillStyle = '#181818'; bumpCtx.beginPath(); bumpCtx.arc(bx, by, 4.2, 0, Math.PI * 2); bumpCtx.fill();
-        bumpCtx.fillStyle = '#ffffff'; bumpCtx.beginPath(); bumpCtx.arc(bx, by, 2.4, 0, Math.PI * 2); bumpCtx.fill();
-      });
-
-      if (isAlt) {
-        // Глубокие индустриальные жалюзи охлаждения
-        for (let lv = 0; lv < 4; lv++) {
-          const ly = py + 22 + lv * 10;
-          colCtx.fillStyle = '#040812'; colCtx.fillRect(px + 22, ly, step - 44, 5.5);
-          colCtx.fillStyle = '#475569'; colCtx.fillRect(px + 22, ly + 5.5, step - 44, 1.5);
-          bumpCtx.fillStyle = '#101010'; bumpCtx.fillRect(px + 22, ly, step - 44, 5.5);
-          bumpCtx.fillStyle = '#d4d4d4'; bumpCtx.fillRect(px + 22, ly + 5.5, step - 44, 2);
+      if (plateRaise > 0.25) {
+        if (isAlt) {
+          // 3 широких фрезерованных охлаждающих канала с мягкими стенками (без резких 1px граней)
+          for (let lv = -1; lv <= 1; lv++) {
+            const slotY = -12 + lv * 15;
+            const dSlot = roundedBoxSdf2D(cx, cy - slotY, 38, 3.2, 2.2);
+            const slotMask = 1 - smoothstep01(-1.4, 2.6, dSlot);
+            if (slotMask > 0.001) {
+              hVal -= slotMask * 0.14;
+              aoVal *= 1 - slotMask * 0.42;
+              roughVal = roughVal + slotMask * (0.76 - roughVal);
+              metalVal = metalVal * (1 - slotMask * 0.55);
+              baseR *= 1 - slotMask * 0.44;
+              baseG *= 1 - slotMask * 0.42;
+              baseB *= 1 - slotMask * 0.36;
+            }
+          }
+        } else {
+          // Плавная сервисная ниша с округлым SDF-контуром без диагональных заломов
+          const dBay = roundedBoxSdf2D(cx, cy, 40, 34, 6.0);
+          const bayMask = 1 - smoothstep01(-2.0, 3.2, dBay);
+          if (bayMask > 0.001) {
+            hVal -= bayMask * 0.09;
+            aoVal *= 1 - bayMask * 0.22;
+            roughVal = roughVal + bayMask * (0.55 - roughVal);
+            metalVal = metalVal + bayMask * (0.68 - metalVal);
+            baseR *= 1 - bayMask * 0.22;
+            baseG *= 1 - bayMask * 0.20;
+            baseB *= 1 - bayMask * 0.16;
+          }
         }
-        // Утопленная цифровая шина данных и узловые контакты (фирменный cyan + indigo)
-        colCtx.strokeStyle = '#050914'; colCtx.lineWidth = 4.5;
-        colCtx.beginPath();
-        colCtx.moveTo(px + 20, py + step - 26);
-        colCtx.lineTo(px + step * 0.54, py + step - 26);
-        colCtx.lineTo(px + step * 0.70, py + step - 16);
-        colCtx.lineTo(px + step - 18, py + step - 16);
-        colCtx.stroke();
 
-        emCtx.strokeStyle = '#38bdf8'; emCtx.lineWidth = 2.4;
-        emCtx.beginPath();
-        emCtx.moveTo(px + 20, py + step - 26);
-        emCtx.lineTo(px + step * 0.54, py + step - 26);
-        emCtx.lineTo(px + step * 0.70, py + step - 16);
-        emCtx.lineTo(px + step - 18, py + step - 16);
-        emCtx.stroke();
-        emCtx.fillStyle = '#818cf8';
-        emCtx.fillRect(px + 20, py + step - 17, 14, 3);
-        emCtx.fillStyle = '#38bdf8';
-        emCtx.fillRect(px + 38, py + step - 17, 8, 3);
-      } else {
-        // Глубокая сервисная ниша с цифровой матрицей и маркировкой сектора
-        colCtx.fillStyle = '#0a1122';
-        colCtx.fillRect(px + 19, py + 20, step - 38, step - 52);
-        colCtx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
-        colCtx.lineWidth = 1.6;
-        colCtx.strokeRect(px + 19, py + 20, step - 38, step - 52);
-        bumpCtx.fillStyle = '#5c5c5c';
-        bumpCtx.fillRect(px + 19, py + 20, step - 38, step - 52);
-
-        // Внутренняя микросетка цифровой платы внутри ниши
-        colCtx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
-        colCtx.lineWidth = 1;
-        for (let gx = px + 32; gx < px + step - 22; gx += 16) {
-          colCtx.beginPath(); colCtx.moveTo(gx, py + 44); colCtx.lineTo(gx, py + step - 34); colCtx.stroke();
+        // Утопленные крепёжные втулки в углах плиты с мягким кольцевым профилем
+        const boltDx = Math.abs(cx) - (halfStep - 16.5);
+        const boltDy = Math.abs(cy) - (halfStep - 16.5);
+        const dBolt = Math.hypot(boltDx, boltDy);
+        if (dBolt < 7.5) {
+          const wellMask = 1 - smoothstep01(3.2, 6.2, dBolt);
+          const capMask = 1 - smoothstep01(1.2, 3.0, dBolt);
+          hVal = hVal - wellMask * 0.08 + capMask * 0.06;
+          aoVal *= 1 - (wellMask - capMask * 0.65) * 0.32;
+          roughVal = roughVal + wellMask * 0.12 - capMask * 0.06;
         }
-        colCtx.fillStyle = 'rgba(186, 230, 253, 0.78)';
-        colCtx.font = 'bold 10px monospace';
-        colCtx.fillText(`SEC-M${r}${c}`, px + 25, py + 36);
-
-        // Светодиодные сегменты шины в утопленном слоте
-        emCtx.fillStyle = '#7c3aed'; emCtx.fillRect(px + 22, py + step - 21, 22, 3);
-        emCtx.fillStyle = '#38bdf8'; emCtx.fillRect(px + 48, py + step - 21, 14, 3);
-        emCtx.fillStyle = '#67e8f9'; emCtx.fillRect(px + 66, py + step - 21, 6, 3);
-        emCtx.fillStyle = '#6366f1'; emCtx.fillRect(px + step - 30, py + 28, 6, 6);
       }
+
+      const shade = (0.34 + 0.66 * plateRaise) * (1 + alloyNoise * 0.075);
+      const p = idx * 4;
+      colorBytes[p] = Math.min(255, Math.max(4, Math.round(baseR * shade)));
+      colorBytes[p + 1] = Math.min(255, Math.max(6, Math.round(baseG * shade)));
+      colorBytes[p + 2] = Math.min(255, Math.max(12, Math.round(baseB * shade)));
+      colorBytes[p + 3] = 255;
+
+      heightField[idx] = hVal;
+      aoField[idx] = aoVal;
+      roughField[idx] = roughVal;
+      metalField[idx] = metalVal;
     }
   }
 
-  const colorTex = new THREE.CanvasTexture(colC);
+  const colorTex = new THREE.DataTexture(colorBytes, size, size, THREE.RGBAFormat);
   colorTex.wrapS = colorTex.wrapT = THREE.RepeatWrapping;
   configureCrispTexture(colorTex, maxAnisotropy, true);
 
-  const normalTex = heightCanvasToNormalTex(bumpC, 5.6, 1, 1, maxAnisotropy);
-  const roughTex = new THREE.CanvasTexture(roughC);
-  roughTex.wrapS = roughTex.wrapT = THREE.RepeatWrapping;
-  configureCrispTexture(roughTex, maxAnisotropy, false);
+  const normalTex = heightFloatFieldToNormalTex(heightField, size, size, {
+    strength: 0.78,
+    smoothPasses: 3,
+    flakeStrength: 0.014,
+    repeatX: 1,
+    repeatY: 1,
+    maxAnisotropy,
+  });
 
-  const emissiveTex = new THREE.CanvasTexture(emC);
-  emissiveTex.wrapS = emissiveTex.wrapT = THREE.RepeatWrapping;
-  configureCrispTexture(emissiveTex, maxAnisotropy, true);
+  const ormTex = createPbrOrmTexture(aoField, roughField, metalField, size, size, {
+    repeatX: 1,
+    repeatY: 1,
+    maxAnisotropy,
+  });
 
-  return { colorTex, normalTex, roughTex, emissiveTex };
+  return { colorTex, normalTex, ormTex };
 }
 
 function createPortalFieldTex(maxAnisotropy) {
   const c = document.createElement('canvas');
-  c.width = 512; c.height = 512;
+  c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(256, 256, 18, 256, 256, 270);
-  g.addColorStop(0, 'rgba(56, 189, 248, 0.78)');
-  g.addColorStop(0.55, 'rgba(99, 102, 241, 0.42)');
-  g.addColorStop(1, 'rgba(15, 23, 42, 0.92)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 512, 512);
+  // Плавный радиально-градиентный энергетический экран без высокочастотной сетки и тонких полосок
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.10)';
+  ctx.fillRect(0, 0, 256, 256);
 
-  ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
-  ctx.lineWidth = 1.5;
-  for (let y = 0; y < 512; y += 16) {
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(512, y); ctx.stroke();
-  }
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
-  for (let x = 0; x < 512; x += 32) {
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke();
-  }
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.65)';
-  for (let y = 8; y < 512; y += 64) {
-    ctx.fillRect(28, y, 456, 2);
-  }
+  const g = ctx.createRadialGradient(128, 128, 8, 128, 128, 124);
+  g.addColorStop(0, 'rgba(125, 211, 252, 0.74)');
+  g.addColorStop(0.35, 'rgba(56, 189, 248, 0.50)');
+  g.addColorStop(0.72, 'rgba(99, 102, 241, 0.24)');
+  g.addColorStop(1, 'rgba(15, 23, 42, 0.04)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Мягкая бесшовная вертикальная энергетическая волна для плавного дрейфа offset.y
+  const wave = ctx.createLinearGradient(0, 0, 0, 256);
+  wave.addColorStop(0, 'rgba(56, 189, 248, 0.0)');
+  wave.addColorStop(0.5, 'rgba(186, 230, 253, 0.22)');
+  wave.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+  ctx.fillStyle = wave;
+  ctx.fillRect(0, 0, 256, 256);
+
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   return configureCrispTexture(tex, maxAnisotropy, true);
@@ -202,40 +227,63 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   const cubeReactorMaps = createCubeReactorMaps(maxAnisotropy);
   const portalFieldTex = createPortalFieldTex(maxAnisotropy);
 
-  const cyberArmorMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 0.42, metalness: 0.80,
-    normalMap: metalNormalTex, normalScale: new THREE.Vector2(0.85, 0.85),
-    roughnessMap: metalTex, envMapIntensity: 1.58,
-  });
-  const cubeReactorArmorMat = new THREE.MeshStandardMaterial({
+  const cyberArmorMat = applyPbrSpecularAntiAliasing(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.48,
+    metalness: 0.80,
+    normalMap: metalNormalTex,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    roughnessMap: metalTex,
+    envMapIntensity: 0.94,
+  }), { minRoughness: 0.22, specShoulder: 0.38 });
+
+  // Броня куба: единая ORM-текстура (R=AO со Specular Occlusion в швах, G=Roughness, B=Metalness),
+  // сглаженные нормали с микрозерном FlakesTexture и удалённая emissiveMap (минус выборка текстуры и ноль лесенок)
+  const cubeReactorArmorMat = applyPbrSpecularAntiAliasing(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: cubeReactorMaps.colorTex,
     normalMap: cubeReactorMaps.normalTex,
-    normalScale: new THREE.Vector2(2.65, 2.65),
-    roughnessMap: cubeReactorMaps.roughTex,
-    roughness: 0.44,
-    metalness: 0.76,
-    envMapIntensity: 1.68,
-    emissive: 0xffffff,
-    emissiveMap: cubeReactorMaps.emissiveTex,
-    emissiveIntensity: 0.78,
-  });
+    normalScale: new THREE.Vector2(0.36, 0.36),
+    aoMap: cubeReactorMaps.ormTex,
+    aoMapIntensity: 0.86,
+    roughnessMap: cubeReactorMaps.ormTex,
+    roughness: 1.0,
+    metalnessMap: cubeReactorMaps.ormTex,
+    metalness: 1.0,
+    envMapIntensity: 0.96,
+    emissive: 0x000000,
+    emissiveIntensity: 0.72,
+  }), { minRoughness: 0.22, specShoulder: 0.38 });
+
+  // Сатиновый фрезерованный титан-хром без нормал-карты и тяжёлых dFdx/dFdy производных
   const cyberChromeMat = new THREE.MeshStandardMaterial({
-    color: 0xd0e2f7, roughness: 0.22, metalness: 0.91,
-    normalMap: metalNormalTex, normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap: metalTex, envMapIntensity: 1.85,
+    color: 0xc6dbf2,
+    roughness: 0.34,
+    metalness: 0.88,
+    envMapIntensity: 0.96,
   });
+
+  // Анодированные фиолетово-индиговые шины без нормал-карты и тяжёлых dFdx/dFdy производных
   const violetAccentMat = new THREE.MeshStandardMaterial({
-    color: 0x7c3aed, emissive: 0x5b21b6, emissiveIntensity: 0.85, roughness: 0.42, metalness: 0.84,
-    normalMap: metalNormalTex, normalScale: new THREE.Vector2(0.45, 0.45),
-    roughnessMap: metalTex, envMapIntensity: 1.50,
+    color: 0x6d28d9,
+    emissive: 0x4c1d95,
+    emissiveIntensity: 0.72,
+    roughness: 0.46,
+    metalness: 0.78,
+    envMapIntensity: 0.88,
   });
+
   const electrodeGlowMat = new THREE.MeshStandardMaterial({
-    color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 1.52, roughness: 0.20, metalness: 0.30,
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.08,
+    roughness: 0.42,
+    metalness: 0.14,
+    envMapIntensity: 0.34,
   });
   const glassMat = createCubeGlassMat(frontSideGlass);
-  // Тонкие технологические швы и трассы в фирменном циановом цвете без эффекта проволочной сетки
-  const staticLineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.38 });
+  const pillarPulseMat = createCubePillarPulseMat(half);
 
   // Сборник статической геометрии куба для объединения по материалам (снижение Draw Calls)
   const staticRoot = new THREE.Group();
@@ -246,8 +294,8 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     [violetAccentMat, []],
     [electrodeGlowMat, []],
     [glassMat, []],
+    [pillarPulseMat, []],
   ]);
-  const lineGeosToMerge = [];
 
   const beamDirs = [
     { p: [-half, 0, -half], r: [0, 0, 0] }, { p: [half, 0, -half], r: [0, 0, 0] },
@@ -257,19 +305,74 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     { p: [-half, -half, 0], r: [Math.PI / 2, 0, 0] }, { p: [half, -half, 0], r: [Math.PI / 2, 0, 0] },
     { p: [-half, half, 0], r: [Math.PI / 2, 0, 0] }, { p: [half, half, 0], r: [Math.PI / 2, 0, 0] },
   ];
-  // Монументальные балки куба (оптимизировано: глубокие фаски на силовых массивах, лёгкие боксы на тонких полосах и рёбрах)
-  const barGeo = createChamferedBoxGeometry(0.32, CUBE_SIZE, 0.32, { corner: 0.055, edge: 0.024 });
+  // Монументальные балки куба (торцы разведены от угловых замков — ноль пересечений и z-fighting)
+  const barGeo = createChamferedBoxGeometry(0.32, CUBE_SIZE - 0.50, 0.32, { corner: 0.055, edge: 0.024 });
   const shroudGeo = createChamferedBoxGeometry(0.39, 1.26, 0.39, { corner: 0.075, edge: 0.028 });
-  const stripGeo1 = new THREE.BoxGeometry(0.064, CUBE_SIZE - 0.16, 0.34);
-  const stripGeo2 = new THREE.BoxGeometry(0.34, CUBE_SIZE - 0.16, 0.064);
-  const railGeo = new THREE.CylinderGeometry(0.022, 0.022, CUBE_SIZE - 0.48, 6);
+  const stripGeo1 = new THREE.BoxGeometry(0.064, CUBE_SIZE - 0.52, 0.358);
+  const stripGeo2 = new THREE.BoxGeometry(0.358, CUBE_SIZE - 0.54, 0.064);
+  const railGeo = new THREE.CylinderGeometry(0.022, 0.022, CUBE_SIZE - 0.50, 4);
   const finGeo = new THREE.BoxGeometry(0.44, 0.036, 0.44);
-  const bushingGeo = new THREE.CylinderGeometry(0.078, 0.108, 0.13, 8);
-  const collarGeo = new THREE.CylinderGeometry(0.064, 0.064, 0.036, 8);
-  const tipConeGeo = new THREE.ConeGeometry(0.034, 0.16, 8);
+  const bushingGeo = new THREE.CylinderGeometry(0.078, 0.108, 0.13, 6);
+  const tipConeGeo = new THREE.ConeGeometry(0.034, 0.16, 6);
   const centerLockGeo = createChamferedBoxGeometry(0.46, 0.44, 0.46, { corner: 0.09, edge: 0.03 });
   const centerChromeGeo = createChamferedBoxGeometry(0.50, 0.19, 0.50, { corner: 0.10, edge: 0.022 });
-  const centerPlasmaGeo = new THREE.BoxGeometry(0.51, 0.044, 0.51);
+  const centerPlasmaGeo = createChamferedBoxGeometry(0.545, 0.042, 0.545, { corner: 0.11, edge: 0.008 });
+
+  // Открытый 8-гранный рукав со скошенными углами для диагональной волны по столбам/граням (16 треугольников, без торцов)
+  function createOpenOctagonSleeveGeo(w, h, corner, alongOffset) {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const c = Math.min(corner, hw * 0.9);
+    const pts = [
+      [hw - c, hw],
+      [hw, hw - c],
+      [hw, -hw + c],
+      [hw - c, -hw],
+      [-hw + c, -hw],
+      [-hw, -hw + c],
+      [-hw, hw - c],
+      [-hw + c, hw],
+    ];
+    const segLens = [];
+    let totalPerim = 0;
+    for (let i = 0; i < 8; i++) {
+      const n = (i + 1) & 7;
+      const len = Math.hypot(pts[n][0] - pts[i][0], pts[n][1] - pts[i][1]);
+      segLens.push(len);
+      totalPerim += len;
+    }
+    const pos = [];
+    const uv = [];
+    let acc = 0;
+    const yBot = alongOffset - hh;
+    const yTop = alongOffset + hh;
+    for (let i = 0; i < 8; i++) {
+      const n = (i + 1) & 7;
+      const u0 = acc / totalPerim;
+      acc += segLens[i];
+      const u1 = acc / totalPerim;
+      const [x0, z0] = pts[i];
+      const [x1, z1] = pts[n];
+      pos.push(
+        x0, -hh, z0, x1, -hh, z1, x1, hh, z1,
+        x0, -hh, z0, x1, hh, z1, x0, hh, z0
+      );
+      uv.push(
+        u0, yBot, u1, yBot, u1, yTop,
+        u0, yBot, u1, yTop, u0, yTop
+      );
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const pulseShroudNegGeo = createOpenOctagonSleeveGeo(0.408, 1.24, 0.078, -1.25);
+  const pulseShroudPosGeo = createOpenOctagonSleeveGeo(0.408, 1.24, 0.078, 1.25);
+  const pulseMidNegGeo = createOpenOctagonSleeveGeo(0.374, 0.38, 0.068, -0.42);
+  const pulseMidPosGeo = createOpenOctagonSleeveGeo(0.374, 0.38, 0.068, 0.42);
 
   beamDirs.forEach(d => {
     const beamGroup = new THREE.Group();
@@ -281,11 +384,21 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
       new THREE.Mesh(stripGeo2, violetAccentMat)
     );
     [-1.25, 1.25].forEach(sy => {
-      const shroud = new THREE.Mesh(shroudGeo, cubeReactorArmorMat);
+      const shroud = new THREE.Mesh(shroudGeo, cyberArmorMat);
+      shroud.userData.vColor = 0x1c2742;
       shroud.position.y = sy;
       beamGroup.add(shroud);
     });
-    [-0.94, -0.82, -0.70, 0.70, 0.82, 0.94].forEach(fy => {
+    const pulseShroudNeg = new THREE.Mesh(pulseShroudNegGeo, pillarPulseMat);
+    pulseShroudNeg.position.y = -1.25;
+    const pulseShroudPos = new THREE.Mesh(pulseShroudPosGeo, pillarPulseMat);
+    pulseShroudPos.position.y = 1.25;
+    const pulseMidNeg = new THREE.Mesh(pulseMidNegGeo, pillarPulseMat);
+    pulseMidNeg.position.y = -0.42;
+    const pulseMidPos = new THREE.Mesh(pulseMidPosGeo, pillarPulseMat);
+    pulseMidPos.position.y = 0.42;
+    beamGroup.add(pulseShroudNeg, pulseShroudPos, pulseMidNeg, pulseMidPos);
+    [-0.76, 0.76].forEach(fy => {
       const fin = new THREE.Mesh(finGeo, cyberChromeMat);
       fin.position.y = fy;
       beamGroup.add(fin);
@@ -306,44 +419,41 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     beamGroup.rotation.set(...d.r);
     staticRoot.add(beamGroup);
 
-    [-1.12, 0, 1.12].forEach((along) => {
-      const worldPt = new THREE.Vector3(0, along, 0).applyEuler(beamGroup.rotation).add(beamGroup.position);
-      const inward = worldPt.clone().negate().normalize();
-      const edgeNode = new THREE.Group();
-      edgeNode.position.copy(worldPt);
-      edgeNode.quaternion.setFromUnitVectors(up, inward);
-      const bushing = new THREE.Mesh(bushingGeo, cyberArmorMat);
-      bushing.userData.vColor = 0x1b2644;
-      bushing.position.y = 0.14;
-      const collar = new THREE.Mesh(collarGeo, cyberChromeMat);
-      collar.position.y = 0.22;
-      const tip = new THREE.Mesh(tipConeGeo, electrodeGlowMat);
-      tip.position.y = 0.30;
-      edgeNode.add(bushing, collar, tip);
-      staticRoot.add(edgeNode);
-    });
+    const worldPt = new THREE.Vector3(0, 0, 0).applyEuler(beamGroup.rotation).add(beamGroup.position);
+    const inward = worldPt.clone().negate().normalize();
+    const edgeNode = new THREE.Group();
+    edgeNode.position.copy(worldPt);
+    edgeNode.quaternion.setFromUnitVectors(up, inward);
+    const bushing = new THREE.Mesh(bushingGeo, cyberArmorMat);
+    bushing.userData.vColor = 0x1b2644;
+    bushing.position.y = 0.14;
+    const tip = new THREE.Mesh(tipConeGeo, electrodeGlowMat);
+    tip.position.y = 0.28;
+    edgeNode.add(bushing, tip);
+    staticRoot.add(edgeNode);
   });
 
-  // Тяжёлые литые угловые замки-бастионы куба со скошенными гранями
-  const cCoreGeo = createChamferedBoxGeometry(0.60, 0.60, 0.60, { corner: 0.12, edge: 0.045 });
-  const cBar1 = createChamferedBoxGeometry(0.66, 0.22, 0.66, { corner: 0.13, edge: 0.03 });
-  const cBar2 = createChamferedBoxGeometry(0.22, 0.66, 0.66, { corner: 0.05, edge: 0.025 });
-  const cBar3 = createChamferedBoxGeometry(0.66, 0.66, 0.22, { corner: 0.05, edge: 0.025 });
-  const cOctGeo = new THREE.OctahedronGeometry(0.35, 0);
-  const pinBaseGeo = new THREE.CylinderGeometry(0.08, 0.115, 0.17, 8);
-  const pinRingGeo = new THREE.TorusGeometry(0.074, 0.016, 6, seg(16));
-  const pinGlowGeo = new THREE.SphereGeometry(0.052, seg(10), seg(10));
+  // Тяжёлые литые угловые замки-бастионы куба со ступенями высот 0.56 / 0.60 / 0.64 / 0.68 (ноль z-fighting)
+  const cCoreGeo = createChamferedBoxGeometry(0.56, 0.56, 0.56, { corner: 0.11, edge: 0.042 });
+  const cBar1 = createChamferedBoxGeometry(0.68, 0.22, 0.68, { corner: 0.13, edge: 0.03 });
+  const cBar2 = createChamferedBoxGeometry(0.22, 0.64, 0.64, { corner: 0.05, edge: 0.025 });
+  const cBar3 = createChamferedBoxGeometry(0.60, 0.60, 0.22, { corner: 0.05, edge: 0.025 });
+  const cOctGeo = new THREE.OctahedronGeometry(0.30, 0);
+  const pinBaseGeo = new THREE.CylinderGeometry(0.08, 0.115, 0.17, 6);
+  const pinGlowGeo = new THREE.SphereGeometry(0.052, 6, 4);
 
   for (const x of [-half, half]) {
     for (const y of [-half, half]) {
       for (const z of [-half, half]) {
         const node = new THREE.Group();
+        const cCoreMesh = new THREE.Mesh(cCoreGeo, cyberArmorMat);
+        cCoreMesh.userData.vColor = 0x1b243e;
         const cBar2Mesh = new THREE.Mesh(cBar2, cyberArmorMat);
         cBar2Mesh.userData.vColor = 0x1b1538;
         const cBar3Mesh = new THREE.Mesh(cBar3, cyberArmorMat);
         cBar3Mesh.userData.vColor = 0x1b1538;
         node.add(
-          new THREE.Mesh(cCoreGeo, cubeReactorArmorMat),
+          cCoreMesh,
           new THREE.Mesh(cBar1, cyberChromeMat),
           cBar2Mesh,
           cBar3Mesh,
@@ -354,12 +464,9 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
         cornerPin.quaternion.setFromUnitVectors(up, inward);
         const pinBase = new THREE.Mesh(pinBaseGeo, cyberChromeMat);
         pinBase.position.y = 0.32;
-        const pinRing = new THREE.Mesh(pinRingGeo, electrodeGlowMat);
-        pinRing.rotation.x = Math.PI / 2;
-        pinRing.position.y = 0.40;
         const pinGlow = new THREE.Mesh(pinGlowGeo, electrodeGlowMat);
-        pinGlow.position.y = 0.45;
-        cornerPin.add(pinBase, pinRing, pinGlow);
+        pinGlow.position.y = 0.44;
+        cornerPin.add(pinBase, pinGlow);
         node.add(cornerPin);
         node.position.set(x, y, z);
         staticRoot.add(node);
@@ -371,7 +478,10 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   const pedestalGroup = new THREE.Group();
   pedestalGroup.position.set(0, -half - 0.08, 0.45);
 
-  const pedUpper = new THREE.Mesh(new THREE.CylinderGeometry(2.74, 3.24, 0.30, 8), cubeReactorArmorMat);
+  const pedUpper = new THREE.Mesh(
+    applyTriplanarUv(new THREE.CylinderGeometry(2.74, 3.24, 0.30, 8), 4.2),
+    cubeReactorArmorMat
+  );
   pedUpper.rotation.y = Math.PI / 8;
   pedUpper.position.set(0, -0.05, -0.45);
   const pedUpperRim = new THREE.Mesh(new THREE.CylinderGeometry(2.86, 3.06, 0.09, 8), cyberChromeMat);
@@ -408,16 +518,16 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   plateauKeel.userData.vColor = 0x0d1527;
   plateauKeel.position.set(0, -1.52, -0.05);
 
-  // Фронтальный силовой пояс-отбойник и утопленная цифровая световая шина
-  const frontSillChrome = new THREE.Mesh(createChamferedBoxGeometry(9.9, 0.22, 0.34, { corner: 0.08, edge: 0.04 }), cyberChromeMat);
+  // Фронтальный силовой пояс-отбойник и цифровая световая шина с чётким ступенчатым рельефом >= 2.5 см (без z-fighting на скосах)
+  const frontSillChrome = new THREE.Mesh(createChamferedBoxGeometry(9.9, 0.22, 0.32, { corner: 0.08, edge: 0.04 }), cyberChromeMat);
   frontSillChrome.position.set(0, -0.62, 4.62);
-  const frontSillArmor = new THREE.Mesh(createChamferedBoxGeometry(9.4, 0.14, 0.38, { corner: 0.05, edge: 0.025 }), cyberArmorMat);
+  const frontSillArmor = new THREE.Mesh(createChamferedBoxGeometry(9.4, 0.14, 0.34, { corner: 0.05, edge: 0.025 }), cyberArmorMat);
   frontSillArmor.userData.vColor = 0x1a2644;
-  frontSillArmor.position.set(0, -0.62, 4.64);
-  const frontSillGlow = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.044, 0.40), electrodeGlowMat);
-  frontSillGlow.position.set(0, -0.62, 4.65);
-  const topDeckGlow = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.038, 0.12), electrodeGlowMat);
-  topDeckGlow.position.set(0, -0.175, 3.72);
+  frontSillArmor.position.set(0, -0.62, 4.645);
+  const frontSillGlow = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.042, 0.06), electrodeGlowMat);
+  frontSillGlow.position.set(0, -0.62, 4.835);
+  const topDeckGlow = new THREE.Mesh(createChamferedBoxGeometry(8.1, 0.036, 0.11, { corner: 0.04, edge: 0.008 }), electrodeGlowMat);
+  topDeckGlow.position.set(0, -0.136, 3.58);
 
   pedestalGroup.add(
     pedUpper, pedUpperRim, pedGlowRing,
@@ -429,7 +539,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
 
   // Боковые несущие рельсы-брусья и массивные боковые контрфорсы
   const sideRailGeo = createChamferedBoxGeometry(0.28, 0.22, 7.5, { corner: 0.08, edge: 0.036 });
-  const sideGlowGeo = new THREE.BoxGeometry(0.055, 0.044, 6.9);
+  const sideGlowGeo = new THREE.BoxGeometry(0.046, 0.042, 6.85);
   const sidePierGeo = createChamferedBoxGeometry(0.54, 0.88, 0.82, { corner: 0.12, edge: 0.045 });
   const cornerBastionGeo = createChamferedBoxGeometry(0.92, 1.02, 0.92, { corner: 0.16, edge: 0.055 });
   const cornerBastionCapGeo = createChamferedBoxGeometry(0.76, 0.14, 0.76, { corner: 0.14, edge: 0.03 });
@@ -437,7 +547,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     const sr = new THREE.Mesh(sideRailGeo, cyberChromeMat);
     sr.position.set(sideSign * 5.76, -0.64, 0.05);
     const sg = new THREE.Mesh(sideGlowGeo, electrodeGlowMat);
-    sg.position.set(sideSign * 5.88, -0.64, 0.05);
+    sg.position.set(sideSign * 5.925, -0.64, 0.05);
     pedestalGroup.add(sr, sg);
     [-2.4, 0.05, 2.5].forEach((pz) => {
       const pier = new THREE.Mesh(sidePierGeo, cubeReactorArmorMat);
@@ -456,7 +566,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     });
   });
 
-  // Встроенные в бронепалубу цифровые каналы-шины к трём подиумам агентов ИИ (визуальная связь ролей)
+  // Встроенные в бронепалубу цифровые каналы-шины к трём подиумам агентов ИИ (чёткий рельеф >= 2.8 см над палубой)
   const deckBusSpecs = [
     { from: [-1.85, 0.10], to: [-3.10, 1.75] },
     { from: [0, 0.55], to: [0, 2.35] },
@@ -469,19 +579,19 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     const ang = Math.atan2(dx, dz);
     const mx = (from[0] + to[0]) * 0.5;
     const mz = (from[1] + to[1]) * 0.5;
-    const channel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, len), cyberArmorMat);
+    const channel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.036, len), cyberArmorMat);
     channel.userData.vColor = 0x0b1224;
-    channel.position.set(mx, -0.155, mz);
+    channel.position.set(mx, -0.140, mz);
     channel.rotation.y = ang;
-    const trace = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.045, len - 0.10), electrodeGlowMat);
-    trace.position.set(mx, -0.152, mz);
+    const trace = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.032, len - 0.12), electrodeGlowMat);
+    trace.position.set(mx, -0.106, mz);
     trace.rotation.y = ang;
     pedestalGroup.add(channel, trace);
   });
 
-  // Тяжёлые фронтальные и тыловые бастионные контрфорсы с металлическими оголовками
+  // Тяжёлые фронтальные и тыловые бастионные контрфорсы с фрезерованными оголовками
   const deckButtressGeo = createChamferedBoxGeometry(0.62, 0.94, 0.88, { corner: 0.14, edge: 0.05 });
-  const deckButtressCapGeo = new THREE.BoxGeometry(0.68, 0.14, 0.94);
+  const deckButtressCapGeo = createChamferedBoxGeometry(0.68, 0.14, 0.94, { corner: 0.15, edge: 0.028 });
   [-4.1, -2.05, 0, 2.05, 4.1].forEach((bx) => {
     const fb = new THREE.Mesh(deckButtressGeo, cubeReactorArmorMat);
     fb.position.set(bx, -0.82, 4.48);
@@ -496,9 +606,9 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   });
 
   // 3 массивных многоступенчатых посадочных подиума на плато под периферийными сферами ИИ
-  const dockBaseOuterGeo = new THREE.CylinderGeometry(1.06, 1.24, 0.16, seg(12));
+  const dockBaseOuterGeo = applyTriplanarUv(new THREE.CylinderGeometry(1.06, 1.24, 0.16, seg(12)), 4.2);
   const dockBaseInnerGeo = new THREE.CylinderGeometry(0.90, 1.00, 0.10, seg(16));
-  const dockRingGeo = new THREE.TorusGeometry(0.96, 0.032, 8, seg(32));
+  const dockRingGeo = new THREE.TorusGeometry(0.96, 0.030, 8, seg(32));
   [[-3.2, 1.90], [0, 2.50], [3.2, 1.90]].forEach(([dx, dz]) => {
     const dbo = new THREE.Mesh(dockBaseOuterGeo, cubeReactorArmorMat);
     dbo.position.set(dx, -0.18, dz);
@@ -506,7 +616,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     dbi.position.set(dx, -0.09, dz);
     const dr = new THREE.Mesh(dockRingGeo, electrodeGlowMat);
     dr.rotation.x = Math.PI / 2;
-    dr.position.set(dx, -0.05, dz);
+    dr.position.set(dx, -0.025, dz);
     pedestalGroup.add(dbo, dbi, dr);
   });
 
@@ -550,24 +660,28 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
 
   const backWallStatic = new THREE.Group();
   backWallStatic.position.set(0, 0, -half + 0.05);
-  const bwTop = new THREE.Mesh(createChamferedBoxGeometry(CUBE_SIZE - 0.12, 0.28, 0.24, { corner: 0.04, edge: 0.025 }), cubeReactorArmorMat);
+  const bwTop = new THREE.Mesh(createChamferedBoxGeometry(CUBE_SIZE - 0.12, 0.28, 0.24, { corner: 0.04, edge: 0.025 }), cyberArmorMat);
+  bwTop.userData.vColor = 0x1b2540;
   bwTop.position.y = (CUBE_SIZE - 0.14) / 2 - 0.13;
-  const bwBottom = new THREE.Mesh(createChamferedBoxGeometry(CUBE_SIZE - 0.12, 0.28, 0.24, { corner: 0.04, edge: 0.025 }), cubeReactorArmorMat);
+  const bwBottom = new THREE.Mesh(createChamferedBoxGeometry(CUBE_SIZE - 0.12, 0.28, 0.24, { corner: 0.04, edge: 0.025 }), cyberArmorMat);
+  bwBottom.userData.vColor = 0x1b2540;
   bwBottom.position.y = -(CUBE_SIZE - 0.14) / 2 + 0.13;
-  const bwLeft = new THREE.Mesh(createChamferedBoxGeometry(0.28, CUBE_SIZE - 0.56, 0.24, { corner: 0.04, edge: 0.025 }), cubeReactorArmorMat);
+  const bwLeft = new THREE.Mesh(createChamferedBoxGeometry(0.28, CUBE_SIZE - 0.68, 0.24, { corner: 0.04, edge: 0.025 }), cyberArmorMat);
+  bwLeft.userData.vColor = 0x1b2540;
   bwLeft.position.x = -(CUBE_SIZE - 0.14) / 2 + 0.13;
-  const bwRight = new THREE.Mesh(createChamferedBoxGeometry(0.28, CUBE_SIZE - 0.56, 0.24, { corner: 0.04, edge: 0.025 }), cubeReactorArmorMat);
+  const bwRight = new THREE.Mesh(createChamferedBoxGeometry(0.28, CUBE_SIZE - 0.68, 0.24, { corner: 0.04, edge: 0.025 }), cyberArmorMat);
+  bwRight.userData.vColor = 0x1b2540;
   bwRight.position.x = (CUBE_SIZE - 0.14) / 2 - 0.13;
   backWallStatic.add(bwTop, bwBottom, bwLeft, bwRight);
 
-  const bwRibGeo = new THREE.BoxGeometry(0.10, CUBE_SIZE - 0.28, 0.22);
+  const bwRibGeo = new THREE.BoxGeometry(0.10, CUBE_SIZE - 0.28, 0.25);
   [-1.88, 1.88].forEach(bx => {
     const rib = new THREE.Mesh(bwRibGeo, cyberChromeMat);
     rib.position.x = bx;
     backWallStatic.add(rib);
   });
-  const bwHBeamGeo = new THREE.BoxGeometry(CUBE_SIZE - 0.28, 0.14, 0.22);
-  const bwHGlowGeo = new THREE.BoxGeometry(3.64, 0.032, 0.24);
+  const bwHBeamGeo = new THREE.BoxGeometry(CUBE_SIZE - 0.28, 0.14, 0.21);
+  const bwHGlowGeo = new THREE.BoxGeometry(3.64, 0.032, 0.268);
   [-1.92, 1.92].forEach(by => {
     const hBeam = new THREE.Mesh(bwHBeamGeo, cyberArmorMat);
     hBeam.position.y = by;
@@ -575,7 +689,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     hGlow.position.y = by;
     backWallStatic.add(hBeam, hGlow);
   });
-  const bwRollerGeo = new THREE.CylinderGeometry(0.045, 0.045, 3.68, seg(10));
+  const bwRollerGeo = new THREE.CylinderGeometry(0.045, 0.045, 3.68, 6);
   [-1.82, 1.82].forEach(rx => {
     const feedRoller = new THREE.Mesh(bwRollerGeo, electrodeGlowMat);
     feedRoller.position.set(rx, 0, 0.11);
@@ -596,28 +710,11 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
 
   const fPlateGeo = createChamferedBoxGeometry(0.50, 0.50, 0.10, { corner: 0.06, edge: 0.022 });
   const fFlangeGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.10, 6);
-  const fInsGeo = new THREE.CylinderGeometry(0.115, 0.135, 0.12, 8);
   const fOuterCapGeo = new THREE.CylinderGeometry(0.062, 0.082, 0.07, 6);
-  const fRodGeo = new THREE.CylinderGeometry(0.017, 0.026, 0.24, 6);
-  const fTipGeo = new THREE.SphereGeometry(0.030, 6, 5);
   const fCapBlockGeo = new THREE.BoxGeometry(0.54, 0.15, 0.14);
-  const fBusGlowGeo = new THREE.BoxGeometry(0.34, 0.028, 0.155);
-  const fPinGeo = new THREE.ConeGeometry(0.028, 0.16, 6);
+  const fBusGlowGeo = new THREE.BoxGeometry(0.34, 0.028, 0.188);
   const fPodGeo = createChamferedBoxGeometry(0.30, 1.54, 0.20, { corner: 0.05, edge: 0.028 });
-  const fPodTrimGeo = new THREE.BoxGeometry(0.08, 1.32, 0.225);
-  const fPodPipeGeo = new THREE.CylinderGeometry(0.028, 0.028, 1.72, 6);
-
-  const tracePts = [
-    new THREE.Vector3(-1.82, 1.82, 0), new THREE.Vector3(-1.56, 1.56, 0),
-    new THREE.Vector3(1.82, 1.82, 0), new THREE.Vector3(1.56, 1.56, 0),
-    new THREE.Vector3(-1.82, -1.82, 0), new THREE.Vector3(-1.56, -1.56, 0),
-    new THREE.Vector3(1.82, -1.82, 0), new THREE.Vector3(1.56, -1.56, 0),
-    new THREE.Vector3(-1.56, 1.56, 0), new THREE.Vector3(1.56, 1.56, 0),
-    new THREE.Vector3(-1.56, -1.56, 0), new THREE.Vector3(1.56, -1.56, 0),
-    new THREE.Vector3(-1.56, 1.56, 0), new THREE.Vector3(-1.56, -1.56, 0),
-    new THREE.Vector3(1.56, 1.56, 0), new THREE.Vector3(1.56, -1.56, 0),
-  ];
-  const traceGeo = new THREE.BufferGeometry().setFromPoints(tracePts);
+  const fPodTrimGeo = new THREE.BoxGeometry(0.08, 1.32, 0.248);
 
   const emitterConfigs = [];
   [
@@ -635,27 +732,18 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     [[-cOff, cOff], [cOff, cOff], [-cOff, -cOff], [cOff, -cOff]].forEach(([ex, ey]) => {
       const mod = new THREE.Group();
       mod.position.set(ex, ey, 0);
+      const fPlate = new THREE.Mesh(fPlateGeo, cyberArmorMat);
+      fPlate.userData.vColor = 0x1b2644;
       const flange = new THREE.Mesh(fFlangeGeo, cyberChromeMat);
       flange.rotation.x = Math.PI / 2;
-      const insulator = new THREE.Mesh(fInsGeo, cyberArmorMat);
-      insulator.rotation.x = Math.PI / 2;
-      insulator.position.z = -0.05;
+      // Разведение по глубине: тыл фланца (-0.034) уходит внутрь плиты (-0.05), лицо (+0.066) выступает над её лицом (+0.05) — нет копланарного Z-fighting
+      flange.position.z = 0.016;
       const outerCap = new THREE.Mesh(fOuterCapGeo, electrodeGlowMat);
       outerCap.rotation.x = Math.PI / 2;
       outerCap.position.z = 0.06;
-      [-0.045, 0.045].forEach(px => {
-        const rod = new THREE.Mesh(fRodGeo, cyberChromeMat);
-        rod.rotation.x = Math.PI / 2;
-        rod.position.set(px, 0, -0.15);
-        const tip = new THREE.Mesh(fTipGeo, electrodeGlowMat);
-        tip.position.set(px, 0, -0.27);
-        mod.add(rod, tip);
-      });
-      mod.add(new THREE.Mesh(fPlateGeo, cubeReactorArmorMat), flange, insulator, outerCap);
+      mod.add(fPlate, flange, outerCap);
       fGroup.add(mod);
     });
-
-    fGroup.add(new THREE.LineSegments(traceGeo, staticLineMat));
 
     [-0.74, 0.74].forEach(bx => {
       [-1.78, 1.78].forEach(by => {
@@ -663,22 +751,18 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
         capBlock.position.set(bx, by, 0);
         const busGlow = new THREE.Mesh(fBusGlowGeo, electrodeGlowMat);
         busGlow.position.set(bx, by, 0);
-        const pin = new THREE.Mesh(fPinGeo, electrodeGlowMat);
-        pin.rotation.x = -Math.PI / 2;
-        pin.position.set(bx, by, -0.1);
-        fGroup.add(capBlock, busGlow, pin);
+        fGroup.add(capBlock, busGlow);
       });
     });
 
     if (cfg.center) {
       [-1.42, 1.42].forEach(mx => {
-        const pod = new THREE.Mesh(fPodGeo, cubeReactorArmorMat);
+        const pod = new THREE.Mesh(fPodGeo, cyberArmorMat);
+        pod.userData.vColor = 0x1a2440;
         pod.position.set(mx, 0, 0);
         const podTrim = new THREE.Mesh(fPodTrimGeo, violetAccentMat);
         podTrim.position.set(mx, 0, 0);
-        const podPipe = new THREE.Mesh(fPodPipeGeo, cyberChromeMat);
-        podPipe.position.set(mx > 0 ? mx - 0.15 : mx + 0.15, 0, 0.02);
-        fGroup.add(pod, podTrim, podPipe);
+        fGroup.add(pod, podTrim);
       });
       emitterConfigs.push({ pos: cfg.pos, rot: cfg.rot });
     }
@@ -786,14 +870,27 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
       shape.lineTo(xOut, bufBotY);
     }
     shape.closePath();
-    const geo = new THREE.ExtrudeGeometry(shape, {
+    const raw = new THREE.ExtrudeGeometry(shape, {
       depth: 1.52,
       bevelEnabled: true,
       bevelThickness: 0.085,
       bevelSize: 0.065,
       bevelSegments: 1,
     });
-    geo.translate(0, 0, -0.76 + 0.05);
+    raw.translate(0, 0, -0.76 + 0.05);
+    const geo = raw.index ? raw.toNonIndexed() : raw;
+    if (geo !== raw) raw.dispose();
+    geo.computeVertexNormals();
+
+    // Пропорциональные мировые UV (1 тайл = 2.2 м, в точности как на башнях и платформе)
+    const uvAttr = geo.getAttribute('uv');
+    if (uvAttr) {
+      const invTile = 1 / 2.2;
+      for (let i = 0; i < uvAttr.count; i++) {
+        uvAttr.setXY(i, uvAttr.getX(i) * invTile, uvAttr.getY(i) * invTile);
+      }
+      uvAttr.needsUpdate = true;
+    }
     return geo;
   }
 
@@ -815,8 +912,8 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     shape.closePath();
     const front = new THREE.ShapeGeometry(shape);
     const back = front.clone();
-    front.translate(0, 0, 0.905);
-    back.translate(0, 0, -0.805);
+    front.translate(0, 0, 0.928);
+    back.translate(0, 0, -0.828);
     return mergePreparedGeometries([prepareGeometry(front), prepareGeometry(back)]);
   }
 
@@ -830,7 +927,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   aSideAttr.fill(1.0, leftTriVertCount, leftTriVertCount + rightTriVertCount);
   mergedBufEnergyGeo.setAttribute('aSide', new THREE.BufferAttribute(aSideAttr, 1));
 
-  // Утопленные технологические цифровые решётки потоков в треугольных буферах (левый: архив cyan, правый: проектор indigo)
+  // Утопленные технологические цифровые решётки потоков в треугольных буферах с аналитическим антиалиасингом fwidth (без муара и лесенок при зуме)
   const bufferZoneEnergyMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -861,18 +958,23 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
         float pulse = vSide < 0.0 ? uPulseLeft : uPulseRight;
         vec3 baseCol = vSide < 0.0 ? uColorLeft : uColorRight;
         float flowDir = vSide < 0.0 ? -1.0 : 1.0;
-        float louver = smoothstep(0.70, 0.96, abs(sin(vPos.y * 12.0)));
-        float dataCol = smoothstep(0.86, 0.98, abs(sin(vPos.x * 11.0)));
-        float chev = pow(0.5 + 0.5 * sin((vPos.y * 7.5 - abs(vPos.x) * 3.8 * flowDir) - uTime * 3.8), 5.0);
-        vec3 col = mix(baseCol, vec3(0.88, 0.97, 1.0), chev * 0.60);
-        float alpha = (0.09 + louver * 0.11 + dataCol * 0.07 + chev * 0.28) * (0.42 + pulse * 0.68);
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.58));
+        float fy = fwidth(vPos.y * 12.0);
+        float fx = fwidth(vPos.x * 11.0);
+        float attY = 1.0 - smoothstep(0.35, 1.15, fy);
+        float attX = 1.0 - smoothstep(0.35, 1.15, fx);
+        float louver = smoothstep(0.68 - min(0.22, fy * 0.45), 0.96, abs(sin(vPos.y * 12.0))) * attY;
+        float dataCol = smoothstep(0.84 - min(0.20, fx * 0.45), 0.98, abs(sin(vPos.x * 11.0))) * attX;
+        float chev = pow(0.5 + 0.5 * sin((vPos.y * 7.5 - abs(vPos.x) * 3.8 * flowDir) - uTime * 3.8), 3.5) * attY;
+        vec3 col = mix(baseCol, vec3(0.88, 0.97, 1.0), chev * 0.52);
+        float alpha = (0.09 + louver * 0.09 + dataCol * 0.06 + chev * 0.24) * (0.42 + pulse * 0.68);
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.52));
       }
     `,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    extensions: { derivatives: true },
   });
   const bufferZonesEnergyMesh = new THREE.Mesh(mergedBufEnergyGeo, bufferZoneEnergyMat);
   cubeGroup.add(bufferZonesEnergyMesh);
@@ -889,9 +991,9 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   const towerPlinthGeo = createChamferedBoxGeometry(towerW + 0.34, 0.22, towerD + 0.32, { corner: 0.28, edge: 0.048 });
   const towerCrownGeo = createChamferedBoxGeometry(1.24, 0.22, 1.24, { corner: 0.18, edge: 0.04 });
   const towerCrownCapGeo = createChamferedBoxGeometry(0.92, 0.12, 0.92, { corner: 0.14, edge: 0.026 });
-  const towerVisorGeo = new THREE.BoxGeometry(1.08, 0.048, 1.18);
+  const towerVisorGeo = createChamferedBoxGeometry(1.29, 0.046, 1.29, { corner: 0.19, edge: 0.008 });
   const towerWaistGeo = createChamferedBoxGeometry(towerW + 0.22, 0.18, towerD + 0.22, { corner: 0.25, edge: 0.038 });
-  const towerWaistNeonGeo = new THREE.BoxGeometry(towerW + 0.24, 0.032, towerD + 0.24);
+  const towerWaistNeonGeo = createChamferedBoxGeometry(towerW + 0.27, 0.034, towerD + 0.27, { corner: 0.265, edge: 0.008 });
 
   [-1, 1].forEach((sideSign) => {
     const sx = sideSign * towerX;
@@ -901,28 +1003,28 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     const triBodyMesh = new THREE.Mesh(triBodyGeo, cubeReactorArmorMat);
     staticRoot.add(triBodyMesh);
 
-    // Нижняя тяжёлая горизонтальная плита-опора треугольного буфера с утопленной световой канавкой
+    // Нижняя тяжёлая горизонтальная плита-опора треугольного буфера с чётким ступенчатым рельефом >= 3 см
     const triBaseWidth = bufOuterX - bufInnerX + 0.24;
     const triBaseCenterX = sideSign * ((bufInnerX + bufOuterX) * 0.5);
     const triBaseSill = new THREE.Mesh(createChamferedBoxGeometry(triBaseWidth, 0.24, 1.76, { corner: 0.14, edge: 0.042 }), cyberChromeMat);
     triBaseSill.position.set(triBaseCenterX, bufBotY - 0.05, 0.05);
-    const triBaseArmor = new THREE.Mesh(new THREE.BoxGeometry(triBaseWidth - 0.08, 0.12, 1.82), cyberArmorMat);
+    const triBaseArmor = new THREE.Mesh(createChamferedBoxGeometry(triBaseWidth - 0.08, 0.12, 1.83, { corner: 0.10, edge: 0.02 }), cyberArmorMat);
     triBaseArmor.userData.vColor = 0x16223d;
     triBaseArmor.position.set(triBaseCenterX, bufBotY - 0.05, 0.05);
-    const triBaseNeon = new THREE.Mesh(new THREE.BoxGeometry(triBaseWidth - 0.18, 0.036, 1.84), electrodeGlowMat);
+    const triBaseNeon = new THREE.Mesh(createChamferedBoxGeometry(triBaseWidth - 0.18, 0.036, 1.89, { corner: 0.08, edge: 0.008 }), electrodeGlowMat);
     triBaseNeon.position.set(triBaseCenterX, bufBotY - 0.05, 0.05);
     // Внутренний вертикальный опорный пилон треугольника + два горизонтальных ребра жёсткости
-    const triInnerCol = new THREE.Mesh(new THREE.BoxGeometry(0.22, bufTopY - bufBotY, 1.72), cyberChromeMat);
+    const triInnerCol = new THREE.Mesh(new THREE.BoxGeometry(0.22, bufTopY - bufBotY, 1.74), cyberChromeMat);
     triInnerCol.position.set(sideSign * (bufInnerX + 0.08), (bufTopY + bufBotY) * 0.5, 0.05);
-    const triStepRib1 = new THREE.Mesh(new THREE.BoxGeometry(triBaseWidth * 0.58, 0.16, 1.70), cyberArmorMat);
+    const triStepRib1 = new THREE.Mesh(new THREE.BoxGeometry(triBaseWidth * 0.52, 0.16, 1.76), cyberArmorMat);
     triStepRib1.userData.vColor = 0x1e2c4d;
-    triStepRib1.position.set(sideSign * (bufInnerX + triBaseWidth * 0.28), -0.35, 0.05);
-    const triStepRib2 = new THREE.Mesh(new THREE.BoxGeometry(triBaseWidth * 0.80, 0.16, 1.70), cyberArmorMat);
+    triStepRib1.position.set(sideSign * (bufInnerX + triBaseWidth * 0.26), -0.35, 0.05);
+    const triStepRib2 = new THREE.Mesh(new THREE.BoxGeometry(triBaseWidth * 0.74, 0.16, 1.76), cyberArmorMat);
     triStepRib2.userData.vColor = 0x1a2644;
-    triStepRib2.position.set(sideSign * (bufInnerX + triBaseWidth * 0.39), -1.25, 0.05);
+    triStepRib2.position.set(sideSign * (bufInnerX + triBaseWidth * 0.37), -1.25, 0.05);
     staticRoot.add(triBaseSill, triBaseArmor, triBaseNeon, triInnerCol, triStepRib1, triStepRib2);
 
-    // Мощная диагональная несущая балка-косынка вдоль гипотенузы контрфорса
+    // Мощная диагональная несущая балка-косынка вдоль гипотенузы контрфорса (чёткие ступеньки >= 3 см)
     const hypStart = new THREE.Vector3(sideSign * bufOuterX, bufBotY, 0.05);
     const hypEnd = new THREE.Vector3(sideSign * bufInnerX, bufTopY, 0.05);
     const hypLen = hypStart.distanceTo(hypEnd);
@@ -934,11 +1036,11 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     const hypBeam = new THREE.Mesh(createChamferedBoxGeometry(0.26, hypLen, 1.78, { corner: 0.06, edge: 0.036 }), cyberChromeMat);
     hypBeam.position.copy(hypMid);
     hypBeam.quaternion.copy(hypQuat);
-    const hypCore = new THREE.Mesh(new THREE.BoxGeometry(0.14, hypLen - 0.12, 1.84), cyberArmorMat);
+    const hypCore = new THREE.Mesh(createChamferedBoxGeometry(0.14, hypLen - 0.12, 1.85, { corner: 0.035, edge: 0.018 }), cyberArmorMat);
     hypCore.userData.vColor = 0x1a2442;
     hypCore.position.copy(hypMid);
     hypCore.quaternion.copy(hypQuat);
-    const hypNeon = new THREE.Mesh(new THREE.BoxGeometry(0.042, hypLen - 0.22, 1.86), electrodeGlowMat);
+    const hypNeon = new THREE.Mesh(new THREE.BoxGeometry(0.042, hypLen - 0.22, 1.91), electrodeGlowMat);
     hypNeon.position.copy(hypMid);
     hypNeon.quaternion.copy(hypQuat);
     staticRoot.add(hypBeam, hypCore, hypNeon);
@@ -952,8 +1054,8 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     // броня +0.18, хром +0.21 (выступает на 3 см), неон +0.235 (ещё на 2.5 см). По высоте хром короче брони.
     const outerPylonChrome = new THREE.Mesh(createChamferedBoxGeometry(0.16, pylonSpan - 0.06, 1.80, { corner: 0.04, edge: 0.024 }), cyberChromeMat);
     outerPylonChrome.position.set(pylonX + sideSign * 0.13, bufBotY + pylonSpan / 2 + 0.01, 0.05);
-    const outerPylonNeon = new THREE.Mesh(new THREE.BoxGeometry(0.040, pylonSpan - 0.18, 1.82), electrodeGlowMat);
-    outerPylonNeon.position.set(pylonX + sideSign * 0.215, bufBotY + pylonSpan / 2, 0.05);
+    const outerPylonNeon = new THREE.Mesh(new THREE.BoxGeometry(0.040, pylonSpan - 0.18, 1.85), electrodeGlowMat);
+    outerPylonNeon.position.set(pylonX + sideSign * 0.22, bufBotY + pylonSpan / 2, 0.05);
     const pylonShoe = new THREE.Mesh(createChamferedBoxGeometry(0.50, 0.30, 1.88, { corner: 0.10, edge: 0.04 }), cyberChromeMat);
     pylonShoe.position.set(pylonX - sideSign * 0.04, bufBotY + 0.10, 0.05);
     staticRoot.add(outerPylon, outerPylonChrome, outerPylonNeon, pylonShoe);
@@ -987,7 +1089,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
       towerCapBot, towerPlinth, towerWaistBelt, towerWaistNeon
     );
 
-    // 4 массивных угловых стальных бруса по 45° фаскам башни с утопленным световым швом
+    // 4 массивных угловых стальных бруса по 45° фаскам башни с чётко выступающим световым швом
     [-1, 1].forEach((sxSign) => {
       [-1, 1].forEach((szSign) => {
         const cx = sxSign * (towerW * 0.5 - 0.105);
@@ -999,7 +1101,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
         towerStatic.add(rail);
         if (szSign > 0) {
           const neonEdge = new THREE.Mesh(towerEdgeNeonGeo, electrodeGlowMat);
-          neonEdge.position.set(cx + sxSign * 0.042, 0, cz + szSign * 0.042);
+          neonEdge.position.set(cx + sxSign * 0.056, 0, cz + szSign * 0.056);
           neonEdge.rotation.y = chamferYaw;
           towerStatic.add(neonEdge);
         }
@@ -1036,14 +1138,14 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
 
   const vaultSlots = [];
   const bayBezelGeo = new THREE.BoxGeometry(1.12, 0.23, 1.58);
-  const coreBarGeo = new THREE.BoxGeometry(0.92, 0.12, 1.64);
+  const coreBarGeo = new THREE.BoxGeometry(0.92, 0.12, 1.66);
   const vaultCoreMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0x0ea5e9,
     emissiveIntensity: 0.92,
-    metalness: 0.52,
-    roughness: 0.24,
-    envMapIntensity: 0.95,
+    metalness: 0.45,
+    roughness: 0.34,
+    envMapIntensity: 0.85,
   });
   const vaultCoreInst = new THREE.InstancedMesh(coreBarGeo, vaultCoreMat, 5);
   leftStorageGroup.add(vaultCoreInst);
@@ -1080,10 +1182,12 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   storageCanvas.height = 460;
   const storageCtx = storageCanvas.getContext('2d');
   const storageScreenTex = new THREE.CanvasTexture(storageCanvas);
-  // Мипмапы: экран башни на экране в разы меньше холста, без них текст рябит. Холст маленький (512x460),
-  // перерисовка идёт не чаще ~7 раз в секунду (STORAGE_REDRAW_MIN_MS). Пирамида пересобирается при каждой перерисовке:
-  // если на scan появятся slow-frame в debug.log, вернуть здесь generateMipmaps = false.
-  configureCrispTexture(storageScreenTex, maxAnisotropy, true);
+  // Без перегенерации mipmap-пирамиды при живом обновлении во время SCAN (убирает slow-frame на встроенной графике без потери чёткости).
+  storageScreenTex.colorSpace = THREE.SRGBColorSpace;
+  storageScreenTex.generateMipmaps = false;
+  storageScreenTex.minFilter = THREE.LinearFilter;
+  storageScreenTex.magFilter = THREE.LinearFilter;
+  storageScreenTex.anisotropy = Math.max(1, maxAnisotropy || 1);
 
   const scrW = 1.22;
   const scrH = 1.14;
@@ -1115,13 +1219,6 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     leftScrGeo,
     new THREE.MeshBasicMaterial({ map: storageScreenTex, side: THREE.DoubleSide, toneMapped: false })
   ));
-
-  const storageScreenRim = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.PlaneGeometry(scrW + 0.03, scrH + 0.03)),
-    staticLineMat
-  );
-  storageScreenRim.position.set(-towerX, towerCenterY + scrLocalY, scrRimZ);
-  staticRoot.add(storageScreenRim);
   cubeGroup.add(leftStorageGroup);
 
   // -------------------------------------------------------------------------
@@ -1140,15 +1237,10 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   projBarrel.userData.vColor = 0x1b2744;
   projBarrel.rotation.x = Math.PI / 2;
   projBarrel.position.set(towerX, towerCenterY + projBayLocalY, 0.05 + towerD / 2 + 0.17);
-  const projRimLines = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.PlaneGeometry(scrW + 0.03, scrH + 0.03)),
-    staticLineMat
-  );
-  projRimLines.position.set(towerX, towerCenterY + scrLocalY, scrRimZ);
-  staticRoot.add(projBayFrame, projRingOuter, projBarrel, projRimLines);
+  staticRoot.add(projBayFrame, projRingOuter, projBarrel);
 
   const rightCamLensMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 0.55, roughness: 0.2,
+    color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 0.55, roughness: 0.28,
   });
   const rightCamLens = new THREE.Mesh(new THREE.SphereGeometry(0.15, seg(16), seg(16)), rightCamLensMat);
   rightCamLens.position.set(0, projBayLocalY, towerD / 2 + 0.26);
@@ -1157,6 +1249,7 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   const PROJ_SCREEN_STATES = [
     { key: 'ОЖИДАНИЕ|0', statusLabel: 'ОЖИДАНИЕ', active: false },
     { key: 'МАТЕРИАЛИЗАЦИЯ|1', statusLabel: 'МАТЕРИАЛИЗАЦИЯ', active: true },
+    { key: 'ОЦИФРОВКА|1', statusLabel: 'ОЦИФРОВКА', active: true },
     { key: 'ПРОЕКЦИЯ В ПОЛЕ|1', statusLabel: 'ПРОЕКЦИЯ В ПОЛЕ', active: true },
     { key: 'СИНХРОНИЗАЦИЯ|0', statusLabel: 'СИНХРОНИЗАЦИЯ', active: false },
   ];
@@ -1259,14 +1352,6 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
       const vColor = obj.material === cyberArmorMat ? (obj.userData.vColor ?? 0x150929) : null;
       matBuckets.get(obj.material).push(prepareGeometry(obj.geometry, obj.matrixWorld, vColor));
       tempGeosToDispose.add(obj.geometry);
-    } else if (obj.isLineSegments) {
-      const lg = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
-      lg.applyMatrix4(obj.matrixWorld);
-      for (const key of Object.keys(lg.attributes)) {
-        if (key !== 'position') lg.deleteAttribute(key);
-      }
-      lineGeosToMerge.push(lg);
-      tempGeosToDispose.add(obj.geometry);
     }
   });
   tempGeosToDispose.forEach(g => g?.dispose?.());
@@ -1277,12 +1362,6 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
       cubeGroup.add(new THREE.Mesh(merged, mat));
     }
   });
-  if (lineGeosToMerge.length > 0) {
-    const mergedLines = mergePreparedGeometries(lineGeosToMerge);
-    if (mergedLines) {
-      cubeGroup.add(new THREE.LineSegments(mergedLines, staticLineMat));
-    }
-  }
 
   // Пока лист втягивается в накопитель, процент и поток меняются каждый кадр.
   // Экран рисуется на компактном 512x460 холсте без mipmap-перегенерации не чаще ~7 раз в секунду; смена числа листов рисуется сразу.
@@ -1443,6 +1522,8 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     bufferZoneEnergyMat.uniforms.uTime.value = t;
     bufferZoneEnergyMat.uniforms.uPulseLeft.value = pulseLeft;
     bufferZoneEnergyMat.uniforms.uPulseRight.value = pulseRight;
+    pillarPulseMat.uniforms.uTime.value = t;
+    pillarPulseMat.uniforms.uIntensity.value = Math.min(1.15, violetAccentMat.emissiveIntensity / 0.85);
   }
 
   return {

@@ -45,7 +45,7 @@ export function createProjectionSourceButton({ chromeMat, maxAnisotropy = 4 }) {
   group.position.set(0, 0.235, 2.03);
 
   const housingMat = new THREE.MeshStandardMaterial({
-    color: 0x16223d, roughness: 0.42, metalness: 0.8, envMapIntensity: 1.4,
+    color: 0x16223d, roughness: 0.44, metalness: 0.8, envMapIntensity: 1.32,
   });
   const housing = new THREE.Mesh(
     createChamferedBoxGeometry(1.10, 0.12, 0.30, { corner: 0.09, edge: 0.03 }),
@@ -67,7 +67,7 @@ export function createProjectionSourceButton({ chromeMat, maxAnisotropy = 4 }) {
   tilt.rotation.x = -0.85;
 
   const capMat = new THREE.MeshStandardMaterial({
-    color: 0x07122a, roughness: 0.25, metalness: 0.3, emissive: 0x0a2a55, emissiveIntensity: 0.5,
+    color: 0x07122a, roughness: 0.34, metalness: 0.28, emissive: 0x0a2a55, emissiveIntensity: 0.5,
   });
   const cap = new THREE.Mesh(createChamferedBoxGeometry(0.92, 0.27, 0.05, { corner: 0.06, edge: 0.014 }), capMat);
   cap.userData.roboButtonId = 'toggle-deploy';

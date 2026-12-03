@@ -107,10 +107,11 @@ export function prewarmStartupRoots({
   scene,
   camera,
   roots = [],
+  extraTextures = [],
   forComposer = false,
   direct = true,
   warmedTexSet = new WeakSet(),
-  timeoutMs = 2800,
+  timeoutMs = 4200,
 }) {
   const validRoots = roots.filter(Boolean);
   if (!validRoots.length) return Promise.resolve();
@@ -121,6 +122,13 @@ export function prewarmStartupRoots({
     const startupTextures = [];
     for (let i = 0; i < validRoots.length; i++) {
       validRoots[i].traverse((node) => collectNodeTextures(node, warmedTexSet, startupTextures));
+    }
+    for (let i = 0; i < extraTextures.length; i++) {
+      const tex = extraTextures[i];
+      if (tex && tex.isTexture && !warmedTexSet.has(tex)) {
+        warmedTexSet.add(tex);
+        startupTextures.push(tex);
+      }
     }
     for (let i = 0; i < startupTextures.length; i++) {
       renderer.initTexture(startupTextures[i]);

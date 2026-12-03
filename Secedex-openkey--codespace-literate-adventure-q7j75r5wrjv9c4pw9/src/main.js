@@ -13,9 +13,11 @@ import { createContractRig } from './scene/contractRig.js';
 import { createRiskAbsorptionRig } from './scene/riskAbsorption.js';
 import { createPolarRelayRig } from './scene/polarRelay.js';
 import { createRoboMenuRig } from './scene/roboMenuRig.js';
+import { createAssistantRig } from './scene/assistantRig.js';
 import { createLogoPreludeRig } from './scene/logoPreludeRig.js';
 import { createStageRunner } from './stages/stageRunner.js';
 import { createHudController } from './ui/hudController.js';
+import { createApiKeyController } from './ui/apiKeyController.js';
 import { createSceneWarmup, prewarmStartupRoots, waitForGpuIdle } from './core/warmup.js';
 import { createPerfProbe } from './core/perfProbe.js';
 import { createDebugReporter } from './core/debugReporter.js';
@@ -42,7 +44,10 @@ const debugReporter = createDebugReporter({
   enabled: debugPerfEnabled,
   getStage: () => state.stage,
 });
+const apiKeyController = createApiKeyController();
 const forcedTier = urlParams.get('tier');
+const gpuInfo = detectGpuInfo();
+const isSoftwareGl = gpuInfo.isSoftwareGl;
 const deviceProfile = getDeviceProfile({
   width: window.innerWidth,
   height: window.innerHeight,
@@ -50,10 +55,9 @@ const deviceProfile = getDeviceProfile({
   memoryGb: navigator.deviceMemory || 8,
   coarsePointer: Boolean(window.matchMedia?.('(pointer: coarse)')?.matches),
   forcedTier,
+  isIntegratedGpu: gpuInfo.isIntegratedGpu,
 });
 const isMobile = deviceProfile.isMobileLayout;
-const gpuInfo = detectGpuInfo();
-const isSoftwareGl = gpuInfo.isSoftwareGl;
 debugReporter.report(
   'session-start',
   `${window.location.href} | профиль: ${deviceProfile.label} | GPU: ${gpuInfo.rendererName || 'неизвестно'}`
@@ -167,6 +171,26 @@ const roboMenuRig = createRoboMenuRig({
 // Экспортируем ссылку на робо-меню для удобной горячей замены 3D-объекта проектора в runtime
 window.__SECUDEX_ROBO_MENU__ = roboMenuRig;
 
+const assistantRig = createAssistantRig({
+  scene,
+  camera,
+  domElement: renderer.domElement,
+  controls,
+  deviceProfile,
+  maxAnisotropy,
+  isMobile,
+  metalTex,
+  metalNormalTex,
+  pointSpriteTex,
+  cubeRig,
+  roboMenuRig,
+  apiKeyController,
+  state,
+  voicePlayer,
+  sfx,
+});
+window.__SECUDEX_ASSISTANT__ = assistantRig;
+
 stageRunner = createStageRunner({
   state,
   isMobile,
@@ -185,6 +209,7 @@ stageRunner = createStageRunner({
   logoPreludeRig,
   setPreludeBoost,
   roboMenuRig,
+  assistantRig,
   sfx,
   voicePlayer,
   hud,
@@ -285,6 +310,8 @@ if (perfProbe.enabled) {
 sfx.prebuild?.();
 
 const sharedWarmedTextures = new WeakSet();
+// Прогреваем ВСЕ ключевые контуры сцен, шейдеры и текстуры до первого кадра,
+// чтобы на переходах logo_prelude → intro → contract_drop → scan → transfer → beam не было фризов компиляции D3D11/ANGLE.
 const startupWarmRoots = [
   spaceData.spaceGroup,
   spaceData.coordGridMesh,
@@ -293,20 +320,30 @@ const startupWarmRoots = [
   cubeRig.cubeGroup,
   aiRig.aiRootGroup,
   roboMenuRig.root,
+  assistantRig.assistantGroup,
+  assistantRig.callGroup,
+  assistantRig.dockTransferGroup,
+  contractRig.contractPivot,
+  contractRig.portalDigitizeGroup,
+  contractRig.flipSheetGroup,
+  contractRig.archivedSheetGroup,
+  contractRig.disintegrateCloud,
+  riskRig.briefProjGroup,
+  riskRig.riskProjGroup,
+  riskRig.agentScanBeam,
+  riskRig.absorbRays,
+  riskRig.absorbRing,
+  riskRig.absorbOrbsInst,
+  riskRig.transferStreamsMesh,
+  riskRig.transferCargoGroup,
+  polarRelayRig.polarBeamGroup,
+  polarRelayRig.polarForwardGroup,
+  polarRelayRig.lawyerWindow?.group,
   ...logoPreludeRig.warmRoots,
 ];
 
-// Оставшиеся стадии (договор, весы, лучи передачи, окно юриста и запасные текстуры листов) допрогреваются
-// мягко по одной микро-задаче за кадр ПОСЛЕ завершения LOGO_PRELUDE и 6.2-секундного облёта INTRO.
-const textureWarmTasks = (contractRig.warmupTextures || []).map((tex, idx) => ({
-  label: `texture-contract-${idx + 1}`,
-  run: () => {
-    if (!sharedWarmedTextures.has(tex)) {
-      sharedWarmedTextures.add(tex);
-      renderer.initTexture?.(tex);
-    }
-  },
-}));
+const startupExtraTextures = [...(contractRig.warmupTextures || [])];
+const textureWarmTasks = [];
 const sceneWarmup = createSceneWarmup({
   renderer,
   scene,
@@ -446,10 +483,10 @@ function tick(now) {
   }
 }
 
-// До запуска таймера анимации выставляем стартовую позу t=0, параллельно компилируем стартовый контур (LOGO_PRELUDE + INTRO),
-// отрисовываем начальный кадр и дожидаемся готовности GPU, чтобы первый же кадр движения шёл в 60 FPS без стоп-кадра.
+// До запуска таймера анимации выставляем стартовую позу t=0 (открытый портал), параллельно компилируем
+// стартовый контур (LOGO_PRELUDE + INTRO), отрисовываем начальный кадр и дожидаемся готовности GPU.
 if (irisOverlay && state.stage === STAGES.LOGO_PRELUDE) {
-  irisOverlay.style.opacity = '1';
+  irisOverlay.style.opacity = '0';
 }
 stageRunner.update(0, 0);
 
@@ -459,13 +496,15 @@ prewarmStartupRoots({
   scene,
   camera,
   roots: startupWarmRoots,
+  extraTextures: startupExtraTextures,
   forComposer: isUsingComposer(),
   direct: !isUsingComposer(),
   warmedTexSet: sharedWarmedTextures,
+  timeoutMs: 4200,
 })
   .then(() => {
     renderFrame(state.stage, spaceData.isWarpActive(), 0);
-    return waitForGpuIdle(renderer, 900);
+    return waitForGpuIdle(renderer, 1800);
   })
   .finally(() => {
     if (perfProbe.enabled) {
