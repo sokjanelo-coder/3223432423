@@ -1,11 +1,19 @@
 import {
+  ASSISTANT_DISMISS_TOOL_NAME,
   ASSISTANT_SYSTEM_INSTRUCTION_PRESET,
   GEMINI_LIVE_FALLBACK_MODELS,
   GEMINI_LIVE_VOICE_NAME,
+  LIVE_CONTEXT_MAX_AUDIO_SEC,
+  LIVE_CONTEXT_MAX_TOKENS,
+  LIVE_CONTEXT_MAX_TURNS,
+  LIVE_CONTEXT_ROLLOVER_RATIO,
   buildGeminiLiveClientTurnMessage,
   buildGeminiLiveSetupMessage,
   buildGeminiLiveWsUrl,
+  compressConversationHistory,
+  isAssistantDismissVoiceCommand,
   sanitizeGeminiApiKey,
+  shouldRolloverLiveContext,
 } from '../config/assistantPreset.js';
 
 const INPUT_TARGET_SAMPLE_RATE = 16000;
@@ -132,7 +140,8 @@ export function parsePcmSampleRate(mimeType, fallbackRate = OUTPUT_DEFAULT_SAMPL
 }
 
 /**
- * Разбирает входящее сообщение сервера BidiGenerateContentServerMessage.
+ * Разбирает входящее сообщение сервера BidiGenerateContentServerMessage
+ * (включая транскрипции входа/выхода, расход токенов контекста, goAway и вызовы инструментов).
  */
 export function parseGeminiLiveServerMessage(data) {
   const result = {
@@ -142,6 +151,10 @@ export function parseGeminiLiveServerMessage(data) {
     turnComplete: false,
     inputTranscript: '',
     outputTranscript: '',
+    modelText: '',
+    totalTokens: 0,
+    goAway: false,
+    toolCalls: [],
     errorMessage: '',
   };
   if (!data || typeof data !== 'object') return result;
@@ -155,12 +168,41 @@ export function parseGeminiLiveServerMessage(data) {
     result.setupComplete = true;
   }
 
+  if (data.goAway !== undefined) {
+    result.goAway = true;
+  }
+
+  if (data.usageMetadata && typeof data.usageMetadata === 'object') {
+    const total = Number(data.usageMetadata.totalTokenCount);
+    if (Number.isFinite(total) && total > 0) {
+      result.totalTokens = total;
+    }
+  }
+
+  if (data.toolCall && Array.isArray(data.toolCall.functionCalls)) {
+    for (let i = 0; i < data.toolCall.functionCalls.length; i++) {
+      const fc = data.toolCall.functionCalls[i];
+      if (fc && fc.name) {
+        result.toolCalls.push({
+          id: fc.id || '',
+          name: String(fc.name),
+          args: fc.args || {},
+        });
+      }
+    }
+  }
+
   const sc = data.serverContent;
   if (sc && typeof sc === 'object') {
     const parts = sc.modelTurn?.parts;
     if (Array.isArray(parts)) {
+      const textParts = [];
       for (let i = 0; i < parts.length; i++) {
-        const inline = parts[i]?.inlineData;
+        const p = parts[i];
+        if (typeof p?.text === 'string' && p.text.trim()) {
+          textParts.push(p.text);
+        }
+        const inline = p?.inlineData;
         if (inline?.data) {
           const mime = inline.mimeType || '';
           if (!mime || mime.startsWith('audio/')) {
@@ -170,6 +212,9 @@ export function parseGeminiLiveServerMessage(data) {
             });
           }
         }
+      }
+      if (textParts.length > 0) {
+        result.modelText = textParts.join(' ');
       }
     }
     if (sc.interrupted) result.interrupted = true;
@@ -195,7 +240,11 @@ function isAuthCloseReason(code, reason) {
 }
 
 /**
- * Клиент двусторонней голосовой связи с Google AI Studio Live API (WebSocket).
+ * Клиент двусторонней голосовой связи с Google AI Studio Live API (WebSocket)
+ * с поддержкой:
+ * - автоматического пересоздания сессии при заполнении контекстного окна со сжатым контекстом;
+ * - сохранения сжатой истории при временном уходе / возврате к продолжению диалога;
+ * - голосовых команд «уходи / выключись / не говори» (отключение микрофона + короткая фраза перед уходом).
  */
 export function createGeminiLiveClient({
   getApiKey,
@@ -203,22 +252,50 @@ export function createGeminiLiveClient({
   getMuted = () => false,
   voiceName = GEMINI_LIVE_VOICE_NAME,
   models = GEMINI_LIVE_FALLBACK_MODELS,
+  contextMaxTokens = LIVE_CONTEXT_MAX_TOKENS,
+  contextRolloverRatio = LIVE_CONTEXT_ROLLOVER_RATIO,
+  contextMaxTurns = LIVE_CONTEXT_MAX_TURNS,
+  contextMaxAudioSec = LIVE_CONTEXT_MAX_AUDIO_SEC,
   onStatusChange = null,
   onSetupComplete = null,
+  onVoiceDismiss = null,
+  onContextRollover = null,
   onError = null,
 } = {}) {
   let status = 'idle'; // 'idle' | 'connecting' | 'listening' | 'speaking' | 'error'
   let lastError = '';
   let sessionToken = 0;
+  let micGenToken = 0;
 
   let ws = null;
   let setupCompleted = false;
   let micAttached = false;
   let micConnecting = false;
+  let micInputEnabled = true;
   let sessionOptionalMic = false;
   let initialTurnServerCompleted = false;
   let awaitingInitialAudioChunk = false;
   let initialTurnGuardTimer = null;
+  let pendingSetupPrompt = '';
+  let activeModelIndex = 0;
+  let activeExtendedSetup = true;
+
+  // Память диалога и счётчики заполнения контекстного окна
+  let compressedSummary = '';
+  let historyEntries = [];
+  let curInputTranscript = '';
+  let curOutputTranscript = '';
+  let sessionTotalTokens = 0;
+  let sessionTurnCount = 0;
+  let sessionAudioSec = 0;
+  let sessionGoAway = false;
+  let rolloverInProgress = false;
+
+  // Состояние мягкого ухода по голосовой команде («уходи / выключись / не говори»)
+  let pendingVoiceDismiss = false;
+  let voiceDismissTurnCompleted = false;
+  let voiceDismissAudioReceived = false;
+  let voiceDismissSafetyTimer = null;
 
   // Захват микрофона -> PCM 16 кГц
   let mediaStream = null;
@@ -228,6 +305,7 @@ export function createGeminiLiveClient({
   let scriptProcessorNode = null;
   let silentZeroGain = null;
   let workletBlobUrl = null;
+  let speechRec = null;
   let inputLevel = 0;
 
   // Воспроизведение ответа Gemini -> PCM 24 кГц
@@ -247,6 +325,54 @@ export function createGeminiLiveClient({
     }
   }
 
+  function clearVoiceDismissTimer() {
+    if (voiceDismissSafetyTimer !== null) {
+      clearTimeout(voiceDismissSafetyTimer);
+      voiceDismissSafetyTimer = null;
+    }
+  }
+
+  function resetVoiceDismissFlags() {
+    pendingVoiceDismiss = false;
+    voiceDismissTurnCompleted = false;
+    voiceDismissAudioReceived = false;
+    clearVoiceDismissTimer();
+  }
+
+  function flushCurrentTurnTranscripts() {
+    const userTxt = curInputTranscript.replace(/\s+/g, ' ').trim();
+    const modelTxt = curOutputTranscript.replace(/\s+/g, ' ').trim();
+    if (userTxt) {
+      historyEntries.push({ role: 'user', text: userTxt });
+    }
+    if (modelTxt) {
+      historyEntries.push({ role: 'assistant', text: modelTxt });
+    }
+    curInputTranscript = '';
+    curOutputTranscript = '';
+  }
+
+  function snapshotCompressedContext() {
+    flushCurrentTurnTranscripts();
+    if (historyEntries.length > 0) {
+      compressedSummary = compressConversationHistory(historyEntries, compressedSummary);
+      historyEntries = [];
+    }
+    return compressedSummary;
+  }
+
+  function resolveSystemInstructionWithContext() {
+    const summary = compressedSummary.trim();
+    const raw = (typeof getSystemInstruction === 'function'
+      ? getSystemInstruction(summary)
+      : ASSISTANT_SYSTEM_INSTRUCTION_PRESET) || ASSISTANT_SYSTEM_INSTRUCTION_PRESET;
+    if (!summary) return raw;
+    if (raw.includes(summary) || raw.includes('СЖАТЫЙ КОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА')) {
+      return raw;
+    }
+    return `${raw}\n\n[СЖАТЫЙ КОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА С ЭТИМ ГОСТЕМ (НЕ ЗДОРОВАЙСЯ ЗАНОВО, ПРОДОЛЖАЙ РАЗГОВОР БЕСШОВНО):\n${summary}]`;
+  }
+
   function setStatus(nextStatus, errText = '') {
     const changed = status !== nextStatus || lastError !== errText;
     status = nextStatus;
@@ -257,11 +383,13 @@ export function createGeminiLiveClient({
         error: lastError,
         isConnected: setupCompleted && Boolean(ws && ws.readyState === WebSocket.OPEN),
         isSpeaking: activeSources.size > 0,
+        micEnabled: micInputEnabled && micAttached,
       });
     }
   }
 
   function ensurePlaybackGraph() {
+    if (typeof window === 'undefined') return null;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
     if (!playbackCtx || playbackCtx.state === 'closed') {
@@ -301,11 +429,143 @@ export function createGeminiLiveClient({
     }
   }
 
+  function stopPassiveSpeechRecognition() {
+    if (!speechRec) return;
+    const rec = speechRec;
+    speechRec = null;
+    try {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      rec.stop();
+    } catch {
+      // noop
+    }
+  }
+
+  /**
+   * Немедленно выключает поток входящего звука от микрофона пользователя
+   * (при голосовой команде «уходи / выключись / не говори» или кнопке отлёта).
+   */
+  function disableMicrophoneInput() {
+    micInputEnabled = false;
+    if (ws && ws.readyState === WebSocket.OPEN && setupCompleted) {
+      try {
+        ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+      } catch {
+        // noop
+      }
+    }
+    cleanupAudioInput();
+  }
+
+  function finalizeVoiceDismiss() {
+    if (!pendingVoiceDismiss) return;
+    resetVoiceDismissFlags();
+    const savedSummary = snapshotCompressedContext();
+    sessionToken++;
+    sessionOptionalMic = false;
+    initialTurnServerCompleted = false;
+    closeWebSocket(false);
+    cleanupAudioInput();
+    interruptPlayback();
+    setStatus('idle');
+    onVoiceDismiss?.({ compressedSummary: savedSummary });
+  }
+
+  function armVoiceDismissAfterShortPhrase() {
+    if (pendingVoiceDismiss) return;
+    pendingVoiceDismiss = true;
+    // Немедленно выключаем входящий поток от микрофона пользователя
+    disableMicrophoneInput();
+    clearVoiceDismissTimer();
+    // Даём короткой прощальной реплике помощника (1–2 с) договорить до конца, но страхуем таймером
+    voiceDismissSafetyTimer = setTimeout(() => {
+      finalizeVoiceDismiss();
+    }, 4500);
+    if (voiceDismissTurnCompleted && activeSources.size === 0) {
+      finalizeVoiceDismiss();
+    }
+  }
+
+  function isContextRolloverNeeded() {
+    return shouldRolloverLiveContext({
+      totalTokens: sessionTotalTokens,
+      turnCount: sessionTurnCount,
+      audioSeconds: sessionAudioSec,
+      goAway: sessionGoAway,
+      maxTokens: contextMaxTokens,
+      rolloverRatio: contextRolloverRatio,
+      maxTurns: contextMaxTurns,
+      maxAudioSec: contextMaxAudioSec,
+    });
+  }
+
+  /**
+   * Пересоздаёт сессию Live API при заполнении контекстного окна,
+   * сохраняя открытый поток микрофона и передавая сжатый контекст предыдущего диалога.
+   */
+  function recreateSessionWithCompressedContext(followupPrompt = '') {
+    if (rolloverInProgress || pendingVoiceDismiss) return false;
+    const apiKey = sanitizeGeminiApiKey(getApiKey?.() || '');
+    if (!apiKey) return false;
+
+    rolloverInProgress = true;
+    const summary = snapshotCompressedContext();
+    sessionTotalTokens = 0;
+    sessionTurnCount = 0;
+    sessionAudioSec = 0;
+    sessionGoAway = false;
+
+    const token = ++sessionToken;
+    closeWebSocket(true);
+
+    const nextSystemInstruction = resolveSystemInstructionWithContext();
+    pendingSetupPrompt = typeof followupPrompt === 'string' ? followupPrompt.trim() : '';
+
+    connectModelAttempt({
+      apiKey,
+      systemInstruction: nextSystemInstruction,
+      initialPrompt: pendingSetupPrompt,
+      modelIndex: activeModelIndex,
+      useExtendedSetup: activeExtendedSetup,
+      token,
+    });
+    rolloverInProgress = false;
+    onContextRollover?.({ compressedSummary: summary });
+    return true;
+  }
+
+  function handlePlaybackDrained() {
+    outputLevel = 0;
+    if (pendingVoiceDismiss && voiceDismissTurnCompleted) {
+      finalizeVoiceDismiss();
+      return;
+    }
+    if (setupCompleted && ws && ws.readyState === WebSocket.OPEN) {
+      if (isContextRolloverNeeded()) {
+        recreateSessionWithCompressedContext();
+        return;
+      }
+      // Если стартовое голосовое приветствие произнесено без микрофона, корректно переходим в ожидание
+      if (sessionOptionalMic && initialTurnServerCompleted && !micAttached && !micConnecting) {
+        suspend({ preserveHistory: true });
+      } else {
+        setStatus('listening');
+      }
+    }
+  }
+
   function enqueuePcmAudioChunk(base64Audio, sampleRate = OUTPUT_DEFAULT_SAMPLE_RATE) {
-    const ctx = ensurePlaybackGraph();
-    if (!ctx || !outputGain) return;
     const float32 = pcm16Base64ToFloat32(base64Audio);
     if (float32.length === 0) return;
+    sessionAudioSec += float32.length / Math.max(8000, sampleRate);
+    if (pendingVoiceDismiss) {
+      voiceDismissAudioReceived = true;
+    }
+
+    const ctx = ensurePlaybackGraph();
+    if (!ctx || !outputGain) return;
 
     const audioBuffer = ctx.createBuffer(1, float32.length, sampleRate);
     audioBuffer.copyToChannel(float32, 0);
@@ -334,15 +594,7 @@ export function createGeminiLiveClient({
         // noop
       }
       if (activeSources.size === 0) {
-        outputLevel = 0;
-        if (setupCompleted && ws && ws.readyState === WebSocket.OPEN) {
-          // Если стартовое голосовое приветствие произнесено без микрофона, корректно переходим в ожидание
-          if (sessionOptionalMic && initialTurnServerCompleted && !micAttached && !micConnecting) {
-            stop();
-          } else {
-            setStatus('listening');
-          }
-        }
+        handlePlaybackDrained();
       }
     };
 
@@ -354,7 +606,18 @@ export function createGeminiLiveClient({
   }
 
   function sendPcm16Buffer(arrayBuffer) {
-    if (!ws || ws.readyState !== WebSocket.OPEN || !setupCompleted || awaitingInitialAudioChunk) return;
+    if (
+      !micInputEnabled ||
+      pendingVoiceDismiss ||
+      !ws ||
+      ws.readyState !== WebSocket.OPEN ||
+      !setupCompleted ||
+      awaitingInitialAudioChunk
+    ) {
+      return;
+    }
+    const sampleCount = Math.floor(arrayBuffer.byteLength / 2);
+    sessionAudioSec += sampleCount / INPUT_TARGET_SAMPLE_RATE;
     const base64 = uint8ToBase64(new Uint8Array(arrayBuffer));
     ws.send(JSON.stringify({
       realtimeInput: {
@@ -366,15 +629,88 @@ export function createGeminiLiveClient({
     }));
   }
 
-  function sendTextTurn(promptText) {
+  function sendTextTurn(promptText, { interrupt = true } = {}) {
+    const cleanText = typeof promptText === 'string' ? promptText.trim() : '';
+    if (!cleanText) return false;
+    if (interrupt && activeSources.size > 0) {
+      interruptPlayback();
+    }
+    if (ws && ws.readyState === WebSocket.CONNECTING && !setupCompleted) {
+      pendingSetupPrompt = cleanText;
+      return true;
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN || !setupCompleted) return false;
-    const turnMsg = buildGeminiLiveClientTurnMessage(promptText);
+
+    flushCurrentTurnTranscripts();
+    historyEntries.push({ role: 'user', text: cleanText });
+    initialTurnServerCompleted = false;
+
+    const turnMsg = buildGeminiLiveClientTurnMessage(cleanText);
     if (!turnMsg) return false;
     ws.send(JSON.stringify(turnMsg));
     return true;
   }
 
-  async function initMicrophoneCapture(stream, token) {
+  /**
+   * Тихо передаёт обновление лога действий пользователя в открытую Live-сессию
+   * (turnComplete: false — модель НЕ начинает говорить сама, а просто обновляет контекст).
+   */
+  function sendSilentContextUpdate(contextText) {
+    const cleanText = typeof contextText === 'string' ? contextText.trim() : '';
+    if (!cleanText) return false;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !setupCompleted) return false;
+    const msg = buildGeminiLiveClientTurnMessage(cleanText, { turnComplete: false });
+    if (!msg) return false;
+    try {
+      ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function startPassiveSpeechRecognition(micToken) {
+    if (typeof window === 'undefined') return;
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec || speechRec) return;
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'ru-RU';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = (ev) => {
+        if (speechRec !== rec || micToken !== micGenToken || !micInputEnabled || pendingVoiceDismiss) return;
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          const txt = res?.[0]?.transcript || '';
+          if (txt && isAssistantDismissVoiceCommand(txt)) {
+            if (!curInputTranscript) curInputTranscript = txt;
+            armVoiceDismissAfterShortPhrase();
+            return;
+          }
+          if (res?.isFinal && txt && !curInputTranscript) {
+            historyEntries.push({ role: 'user', text: txt });
+          }
+        }
+      };
+      rec.onerror = () => {};
+      rec.onend = () => {
+        if (speechRec === rec && micToken === micGenToken && micAttached && micInputEnabled && !pendingVoiceDismiss) {
+          try {
+            rec.start();
+          } catch {
+            speechRec = null;
+          }
+        }
+      };
+      rec.start();
+      speechRec = rec;
+    } catch {
+      speechRec = null;
+    }
+  }
+
+  async function initMicrophoneCapture(stream, micToken) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) throw new Error('Web Audio API недоступен в этом браузере');
 
@@ -382,7 +718,7 @@ export function createGeminiLiveClient({
     if (captureCtx.state === 'suspended') {
       await captureCtx.resume().catch(() => {});
     }
-    if (token !== sessionToken) return;
+    if (micToken !== micGenToken) return;
 
     captureSource = captureCtx.createMediaStreamSource(stream);
     silentZeroGain = captureCtx.createGain();
@@ -396,10 +732,10 @@ export function createGeminiLiveClient({
           new Blob([CAPTURE_WORKLET_CODE], { type: 'application/javascript' })
         );
         await captureCtx.audioWorklet.addModule(workletBlobUrl);
-        if (token !== sessionToken) return;
+        if (micToken !== micGenToken) return;
         captureNode = new AudioWorkletNode(captureCtx, 'gemini-pcm-capture-processor');
         captureNode.port.onmessage = (ev) => {
-          if (token !== sessionToken) return;
+          if (micToken !== micGenToken || !micInputEnabled) return;
           const { pcm, rms } = ev.data || {};
           if (typeof rms === 'number') {
             inputLevel = Math.min(1, rms * 5.4);
@@ -417,12 +753,12 @@ export function createGeminiLiveClient({
     }
 
     // Резервный контур захвата для сред без поддержки Blob AudioWorklet
-    if (!workletReady && token === sessionToken && captureCtx) {
+    if (!workletReady && micToken === micGenToken && captureCtx) {
       const ratio = captureCtx.sampleRate / INPUT_TARGET_SAMPLE_RATE;
       scriptProcessorNode = captureCtx.createScriptProcessor(4096, 1, 1);
       let readPos = 0;
       scriptProcessorNode.onaudioprocess = (ev) => {
-        if (token !== sessionToken) return;
+        if (micToken !== micGenToken || !micInputEnabled) return;
         const ch = ev.inputBuffer.getChannelData(0);
         const inLen = ch.length;
         const estLen = Math.ceil((inLen - readPos) / ratio);
@@ -451,9 +787,13 @@ export function createGeminiLiveClient({
       captureSource.connect(scriptProcessorNode);
       scriptProcessorNode.connect(silentZeroGain);
     }
+
+    startPassiveSpeechRecognition(micToken);
   }
 
   function cleanupAudioInput() {
+    micGenToken++;
+    stopPassiveSpeechRecognition();
     inputLevel = 0;
     micAttached = false;
     micConnecting = false;
@@ -535,11 +875,22 @@ export function createGeminiLiveClient({
     }
   }
 
-  function connectModelAttempt({ apiKey, systemInstruction, initialPrompt = '', modelIndex, token }) {
+  function connectModelAttempt({
+    apiKey,
+    systemInstruction,
+    initialPrompt = '',
+    modelIndex,
+    useExtendedSetup = true,
+    token,
+  }) {
     const modelList = Array.isArray(models) && models.length > 0 ? models : GEMINI_LIVE_FALLBACK_MODELS;
-    const chosenModel = modelList[Math.min(modelIndex, modelList.length - 1)];
+    const clampedIdx = Math.min(modelIndex, modelList.length - 1);
+    const chosenModel = modelList[clampedIdx];
     const wsUrl = buildGeminiLiveWsUrl(apiKey);
 
+    activeModelIndex = clampedIdx;
+    activeExtendedSetup = Boolean(useExtendedSetup);
+    pendingSetupPrompt = initialPrompt;
     setupCompleted = false;
     initialTurnServerCompleted = false;
     clearInitialTurnGuard();
@@ -552,6 +903,8 @@ export function createGeminiLiveClient({
         model: chosenModel,
         systemInstruction,
         voiceName,
+        enableAudioTranscription: Boolean(useExtendedSetup),
+        enableDismissTool: Boolean(useExtendedSetup),
       });
       sock.send(JSON.stringify(setupMsg));
     };
@@ -562,7 +915,7 @@ export function createGeminiLiveClient({
       try {
         if (typeof event.data === 'string') {
           rawText = event.data;
-        } else if (event.data instanceof Blob) {
+        } else if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
           rawText = await event.data.text();
         } else if (event.data instanceof ArrayBuffer) {
           rawText = new TextDecoder().decode(event.data);
@@ -572,19 +925,27 @@ export function createGeminiLiveClient({
         const msg = parseGeminiLiveServerMessage(parsedJson);
 
         if (msg.errorMessage) {
-          stop({ preserveError: msg.errorMessage });
+          stop({ preserveError: msg.errorMessage, preserveHistory: true });
           onError?.({ code: 'api_error', message: msg.errorMessage });
           return;
+        }
+
+        if (msg.totalTokens > 0) {
+          sessionTotalTokens = Math.max(sessionTotalTokens, msg.totalTokens);
+        }
+        if (msg.goAway) {
+          sessionGoAway = true;
         }
 
         if (msg.setupComplete && !setupCompleted) {
           setupCompleted = true;
           onSetupComplete?.();
 
-          // Скрытый фантомный промпт при появлении помощника: отправляем сразу после setupComplete,
-          // чтобы ИИ немедленно обратился к пользователю голосом без ожидания реплики в микрофон
-          const phantomTurn = buildGeminiLiveClientTurnMessage(initialPrompt);
+          const promptToFire = pendingSetupPrompt;
+          pendingSetupPrompt = '';
+          const phantomTurn = buildGeminiLiveClientTurnMessage(promptToFire);
           if (phantomTurn && sock.readyState === WebSocket.OPEN) {
+            historyEntries.push({ role: 'user', text: promptToFire });
             awaitingInitialAudioChunk = true;
             initialTurnGuardTimer = setTimeout(() => {
               awaitingInitialAudioChunk = false;
@@ -596,9 +957,39 @@ export function createGeminiLiveClient({
           setStatus(activeSources.size > 0 ? 'speaking' : 'listening');
         }
 
+        if (msg.inputTranscript) {
+          curInputTranscript += ` ${msg.inputTranscript}`;
+          if (!pendingVoiceDismiss && isAssistantDismissVoiceCommand(curInputTranscript)) {
+            armVoiceDismissAfterShortPhrase();
+          }
+        }
+
+        if (msg.outputTranscript) {
+          curOutputTranscript += ` ${msg.outputTranscript}`;
+        } else if (msg.modelText) {
+          curOutputTranscript += ` ${msg.modelText}`;
+        }
+
+        if (msg.toolCalls.length > 0) {
+          for (let i = 0; i < msg.toolCalls.length; i++) {
+            const tc = msg.toolCalls[i];
+            if (tc.name === ASSISTANT_DISMISS_TOOL_NAME) {
+              voiceDismissTurnCompleted = true;
+              armVoiceDismissAfterShortPhrase();
+              if (!voiceDismissAudioReceived && activeSources.size === 0) {
+                finalizeVoiceDismiss();
+                return;
+              }
+            }
+          }
+        }
+
         if (msg.interrupted) {
           clearInitialTurnGuard();
-          interruptPlayback();
+          flushCurrentTurnTranscripts();
+          if (!pendingVoiceDismiss) {
+            interruptPlayback();
+          }
         }
 
         if (msg.audioChunks.length > 0) {
@@ -612,9 +1003,26 @@ export function createGeminiLiveClient({
         if (msg.turnComplete) {
           clearInitialTurnGuard();
           initialTurnServerCompleted = true;
-          if (sessionOptionalMic && activeSources.size === 0 && !micAttached && !micConnecting) {
-            stop();
+          sessionTurnCount++;
+          flushCurrentTurnTranscripts();
+
+          if (pendingVoiceDismiss) {
+            voiceDismissTurnCompleted = true;
+            if (activeSources.size === 0) {
+              finalizeVoiceDismiss();
+              return;
+            }
+          } else if (activeSources.size === 0) {
+            if (isContextRolloverNeeded()) {
+              recreateSessionWithCompressedContext();
+              return;
+            }
+            if (sessionOptionalMic && !micAttached && !micConnecting) {
+              suspend({ preserveHistory: true });
+            }
           }
+        } else if (msg.goAway && activeSources.size === 0 && !pendingVoiceDismiss) {
+          recreateSessionWithCompressedContext();
         }
       } catch (err) {
         console.warn('SECUDEX Live API message parse warning:', err);
@@ -641,19 +1049,41 @@ export function createGeminiLiveClient({
         return;
       }
 
-      // Если сервер закрыл соединение до setupComplete (например, модель недоступна для тарифа),
-      // прозрачно пробуем следующую поддерживаемую модель Live API
-      if (!setupCompleted && modelIndex + 1 < modelList.length) {
-        connectModelAttempt({
-          apiKey,
-          systemInstruction,
-          initialPrompt,
-          modelIndex: modelIndex + 1,
-          token,
-        });
-        return;
+      // Если расширенный setup (транскрипции/tools) не принят конкретной preview-моделью,
+      // сначала пробуем ту же модель с базовым setup, затем следующую модель
+      if (!setupCompleted) {
+        if (useExtendedSetup) {
+          connectModelAttempt({
+            apiKey,
+            systemInstruction,
+            initialPrompt: pendingSetupPrompt || initialPrompt,
+            modelIndex: clampedIdx,
+            useExtendedSetup: false,
+            token,
+          });
+          return;
+        }
+        if (clampedIdx + 1 < modelList.length) {
+          connectModelAttempt({
+            apiKey,
+            systemInstruction,
+            initialPrompt: pendingSetupPrompt || initialPrompt,
+            modelIndex: clampedIdx + 1,
+            useExtendedSetup: true,
+            token,
+          });
+          return;
+        }
       }
 
+      // Если сервер сам закрыл активную долгую сессию по лимиту контекста/времени — пересоздаём со сжатым контекстом
+      if (setupCompleted && !pendingVoiceDismiss && code !== 1000 && (sessionTurnCount >= 2 || sessionGoAway)) {
+        if (recreateSessionWithCompressedContext()) {
+          return;
+        }
+      }
+
+      snapshotCompressedContext();
       cleanupAudioInput();
       interruptPlayback();
       if (code === 1000) {
@@ -668,11 +1098,11 @@ export function createGeminiLiveClient({
     };
   }
 
-  async function attachMicrophoneInParallel(token, optionalMic) {
+  async function attachMicrophoneInParallel(micToken, optionalMic) {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      if (!optionalMic && token === sessionToken) {
+      if (!optionalMic && micToken === micGenToken) {
         const msg = 'Доступ к микрофону не поддерживается браузером';
-        stop({ preserveError: msg });
+        stop({ preserveError: msg, preserveHistory: true });
         onError?.({ code: 'no_mic_support', message: msg });
       }
       return false;
@@ -691,18 +1121,18 @@ export function createGeminiLiveClient({
       });
     } catch {
       micConnecting = false;
-      if (token !== sessionToken) return false;
+      if (micToken !== micGenToken) return false;
       if (!optionalMic) {
         const msg = 'Нет доступа к микрофону — разрешите запись в браузере';
-        stop({ preserveError: msg });
+        stop({ preserveError: msg, preserveHistory: true });
         onError?.({ code: 'mic_denied', message: msg });
       } else if (initialTurnServerCompleted && activeSources.size === 0) {
-        stop();
+        suspend({ preserveHistory: true });
       }
       return false;
     }
 
-    if (token !== sessionToken) {
+    if (micToken !== micGenToken || !micInputEnabled) {
       micConnecting = false;
       stream.getTracks().forEach((tr) => tr.stop());
       return false;
@@ -710,27 +1140,27 @@ export function createGeminiLiveClient({
     mediaStream = stream;
 
     try {
-      await initMicrophoneCapture(stream, token);
-      if (token !== sessionToken) return false;
+      await initMicrophoneCapture(stream, micToken);
+      if (micToken !== micGenToken) return false;
       micAttached = true;
       micConnecting = false;
       return true;
     } catch (err) {
       micConnecting = false;
-      if (token !== sessionToken) return false;
+      if (micToken !== micGenToken) return false;
       cleanupAudioInput();
       if (!optionalMic) {
         const msg = err?.message || 'Ошибка инициализации аудиопотока';
-        stop({ preserveError: msg });
+        stop({ preserveError: msg, preserveHistory: true });
         onError?.({ code: 'audio_init_failed', message: msg });
       } else if (initialTurnServerCompleted && activeSources.size === 0) {
-        stop();
+        suspend({ preserveHistory: true });
       }
       return false;
     }
   }
 
-  async function start({ initialPrompt = '', optionalMic = false } = {}) {
+  async function start({ initialPrompt = '', optionalMic = false, preserveHistory = true } = {}) {
     const apiKey = sanitizeGeminiApiKey(getApiKey?.() || '');
     if (!apiKey) {
       const msg = 'Вставьте API-ключ Google AI Studio (кнопка 🔑)';
@@ -746,17 +1176,21 @@ export function createGeminiLiveClient({
       return false;
     }
 
-    stop();
+    stop({ preserveHistory });
     const token = ++sessionToken;
+    const micToken = ++micGenToken;
     sessionOptionalMic = Boolean(optionalMic);
+    micInputEnabled = true;
+    sessionTotalTokens = 0;
+    sessionTurnCount = 0;
+    sessionAudioSec = 0;
+    sessionGoAway = false;
     setStatus('connecting');
 
     // Разблокируем аудиовыход сразу
     ensurePlaybackGraph();
 
-    const systemInstruction = (typeof getSystemInstruction === 'function'
-      ? getSystemInstruction()
-      : ASSISTANT_SYSTEM_INSTRUCTION_PRESET) || ASSISTANT_SYSTEM_INSTRUCTION_PRESET;
+    const systemInstruction = resolveSystemInstructionWithContext();
 
     // Открываем WebSocket Live API немедленно, не блокируя приветствие ожиданием диалога микрофона
     connectModelAttempt({
@@ -764,18 +1198,32 @@ export function createGeminiLiveClient({
       systemInstruction,
       initialPrompt,
       modelIndex: 0,
+      useExtendedSetup: true,
       token,
     });
 
     // Параллельно подключаем захват микрофона для двустороннего живого общения
-    const micPromise = attachMicrophoneInParallel(token, Boolean(optionalMic));
+    const micPromise = attachMicrophoneInParallel(micToken, Boolean(optionalMic));
     if (!optionalMic) {
       return micPromise;
     }
     return true;
   }
 
-  function stop({ preserveError = '' } = {}) {
+  function suspend({ preserveHistory = true } = {}) {
+    stop({ preserveHistory });
+  }
+
+  function stop({ preserveError = '', preserveHistory = false } = {}) {
+    resetVoiceDismissFlags();
+    if (preserveHistory) {
+      snapshotCompressedContext();
+    } else {
+      compressedSummary = '';
+      historyEntries = [];
+      curInputTranscript = '';
+      curOutputTranscript = '';
+    }
     sessionToken++;
     sessionOptionalMic = false;
     initialTurnServerCompleted = false;
@@ -787,6 +1235,13 @@ export function createGeminiLiveClient({
     } else {
       setStatus('idle');
     }
+  }
+
+  function resetHistory() {
+    compressedSummary = '';
+    historyEntries = [];
+    curInputTranscript = '';
+    curOutputTranscript = '';
   }
 
   function unlockAudio() {
@@ -812,7 +1267,7 @@ export function createGeminiLiveClient({
     } else {
       outputLevel *= 0.82;
     }
-    if (status !== 'listening' && status !== 'speaking') {
+    if ((status !== 'listening' && status !== 'speaking') || !micInputEnabled) {
       inputLevel *= 0.82;
     }
     return {
@@ -824,15 +1279,23 @@ export function createGeminiLiveClient({
   return {
     start,
     stop,
+    suspend,
+    resetHistory,
+    disableMicrophoneInput,
+    recreateSessionWithCompressedContext,
     unlockAudio,
     sendTextTurn,
+    sendSilentContextUpdate,
     interruptPlayback,
     setMuted,
     sampleLevels,
+    getCompressedSummary: () => snapshotCompressedContext(),
+    hasConversationHistory: () => Boolean(compressedSummary.trim() || historyEntries.length > 0),
     getStatus: () => status,
     getLastError: () => lastError,
+    isMicEnabled: () => micInputEnabled && micAttached,
     isActive: () => status === 'connecting' || status === 'listening' || status === 'speaking',
     isSpeaking: () => activeSources.size > 0 || status === 'speaking',
-    isListening: () => status === 'connecting' || status === 'listening' || status === 'speaking',
+    isListening: () => (status === 'connecting' || status === 'listening' || status === 'speaking') && micInputEnabled,
   };
 }

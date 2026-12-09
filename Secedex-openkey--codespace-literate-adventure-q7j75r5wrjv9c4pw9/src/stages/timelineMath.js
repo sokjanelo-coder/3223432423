@@ -1087,8 +1087,12 @@ export function shouldShowAssistantCallButton(
   hasPlayedStartupIntro,
   stage,
   stageTimer,
-  introDuration = STAGE_DURATIONS.intro
+  introDuration = STAGE_DURATIONS.intro,
+  guideBoardActive = false
 ) {
+  if (guideBoardActive) {
+    return false;
+  }
   if (
     stage === STAGES.LOGO_PRELUDE ||
     stage === STAGES.CONTRACT_BRIEF ||
@@ -1238,8 +1242,10 @@ export function isAssistantActionStage(stage, isPaused = false) {
 }
 
 /**
- * Целевая позиция (поворот на месте на камеру + лёгкий подлёт за камерой + сближение при записи голоса
- * + плавная адаптация высоты и полный 360° разворот к действию каждого шага) с защитой от пролёта сквозь платформу.
+ * Стационарная базовая позиция помощника на правом фланге платформы после первичного подлёта:
+ * помощник не совершает постоянных перелётов за камерой и по стадиям — остаётся на своей точке,
+ * мягко анимируется на месте и выполняет полный 360° разворот головы/взгляда к событиям сцены,
+ * камере и нажатиям кнопок.
  */
 export function computeAssistantStageBehavior({
   stage = STAGES.INTRO,
@@ -1252,14 +1258,12 @@ export function computeAssistantStageBehavior({
   isRecording = false,
   cameraPos = null,
   controlsTarget = null,
-  userCameraOverride = false,
   pointerLookTarget = null,
 } = {}, out = {}) {
   const camX = Number.isFinite(cameraPos?.x) ? cameraPos.x : 0;
   const camY = Number.isFinite(cameraPos?.y) ? cameraPos.y : -0.1;
   const camZ = Number.isFinite(cameraPos?.z) ? cameraPos.z : (isMobile ? 21.8 : 16.6);
   const tgtX = Number.isFinite(controlsTarget?.x) ? controlsTarget.x : 0;
-  const tgtY = Number.isFinite(controlsTarget?.y) ? controlsTarget.y : 2.65;
   const tgtZ = Number.isFinite(controlsTarget?.z) ? controlsTarget.z : -0.3;
 
   const vx = camX - tgtX;
@@ -1267,14 +1271,14 @@ export function computeAssistantStageBehavior({
   const distXZ = Math.hypot(vx, vz);
   const fx = distXZ > 0.25 ? vx / distXZ : 0;
   const fz = distXZ > 0.25 ? vz / distXZ : 1;
-  // Экранный вектор «вправо» относительно текущего ракурса камеры
+  // Экранный вектор «вправо» относительно текущего ракурса камеры (для живого наклона головы при клике)
   const rx = fz;
   const rz = -fx;
 
-  // Базовая якорная точка на правом фланге платформы
-  let x = isMobile ? 4.25 : 5.75;
-  let y = isMobile ? 2.55 : 2.85;
-  let z = isMobile ? 3.95 : 3.75;
+  // Стационарная базовая точка на правом фланге платформы (без перелётов за камерой и по стадиям)
+  const x = isMobile ? 4.25 : 5.75;
+  const y = isMobile ? 2.55 : 2.85;
+  const z = isMobile ? 3.95 : 3.75;
   let lookX = camX;
   let lookY = camY + 0.15;
   let lookZ = camZ;
@@ -1287,20 +1291,13 @@ export function computeAssistantStageBehavior({
 
   if (stage === STAGES.CONTRACT_DROP) {
     const rawP = Math.min(1, Math.max(0, stageTimer / Math.max(0.1, STAGE_DURATIONS.contract_drop)));
-    const dp = smooth01(rawP);
     const travel = 1 - Math.pow(1 - rawP, 2.35);
     const contractZ = CONTRACT_TUNNEL_START_Z + (CONTRACT_TARGET_Z - CONTRACT_TUNNEL_START_Z) * travel;
-    x = isMobile ? 4.30 : 5.70;
-    y = (isMobile ? 2.25 : 2.35) + ((isMobile ? 1.78 : 1.88) - (isMobile ? 2.25 : 2.35)) * dp;
-    z = isMobile ? 3.90 : 3.65;
     lookX = 0;
     lookY = 0.15;
     lookZ = Math.max(-7.5, contractZ);
     trackAction = true;
   } else if (stage === STAGES.CONTRACT_BRIEF) {
-    x = isMobile ? 4.40 : 6.10;
-    y = isMobile ? 2.05 : 2.15;
-    z = isMobile ? 3.90 : 3.70;
     lookX = 0;
     lookY = 0.75;
     lookZ = 2.25;
@@ -1310,119 +1307,60 @@ export function computeAssistantStageBehavior({
     const curPage = CONTRACT_PAGES[safeIdx] || CONTRACT_PAGES[0];
     const pageDur = getPageDuration(safeIdx);
     const p = Math.min(1, Math.max(0, pageTimer / Math.max(0.1, pageDur)));
-    const agentPos = AGENT_SPECS[curPage.agentIndex]?.pos || [0, -1.85, 2.8];
+    const agentPos = AGENT_SPECS[curPage.agentIndex]?.pos || [0, -1.35, 2.95];
 
     if (p < 0.46) {
       const scanWave = Math.sin(Math.min(1, Math.max(0, (p - 0.14) / 0.32)) * Math.PI);
-      x = isMobile ? 4.25 : 5.65;
-      y = (isMobile ? 1.42 : 1.50) - scanWave * 0.18;
-      z = isMobile ? 3.90 : 3.65;
       lookX = 0;
       lookY = 0.55 - scanWave * 0.75;
       lookZ = 0.25;
     } else if (p < 0.72) {
-      x = isMobile ? 4.35 : 5.80;
-      y = isMobile ? 1.15 : 1.22;
-      z = isMobile ? 4.00 : 3.80;
       lookX = 0;
       lookY = 0.22;
       lookZ = 2.55;
     } else {
-      x = isMobile ? 4.25 : 5.60;
-      y = isMobile ? 0.82 : 0.78;
-      z = isMobile ? 3.95 : 3.75;
       lookX = agentPos[0];
       lookY = agentPos[1] + 0.25;
       lookZ = agentPos[2];
     }
     trackAction = !isPaused;
   } else if (stage === STAGES.SCAN_PAUSED) {
-    // Сканирование завершено — помощник поворачивается обратно к камере в ожидании команды отправки Флагману
-    x = isMobile ? 4.25 : 5.65;
-    y = isMobile ? 2.15 : 2.35;
-    z = isMobile ? 3.95 : 3.75;
+    // Сканирование завершено — помощник поворачивается к камере в ожидании команды отправки Флагману
     trackAction = false;
   } else if (stage === STAGES.TRANSFER) {
     const tp = smooth01(stageTimer / Math.max(0.1, STAGE_DURATIONS.transfer));
-    x = isMobile ? 4.20 : 5.55;
-    y = (isMobile ? 1.55 : 1.65) + ((isMobile ? 4.75 : 5.35) - (isMobile ? 1.55 : 1.65)) * tp;
-    z = (isMobile ? 3.85 : 3.55) + ((isMobile ? 2.85 : 2.55) - (isMobile ? 3.85 : 3.55)) * tp;
     lookX = 0;
     lookY = -0.6 + (FLAGSHIP_POS.y - -0.6) * tp;
     lookZ = 1.6 + (FLAGSHIP_POS.z - 1.6) * tp;
     trackAction = true;
   } else if (stage === STAGES.ANALYSIS) {
-    x = isMobile ? 4.15 : 5.45;
-    y = isMobile ? 5.20 : 5.85;
-    z = isMobile ? 2.85 : 2.45;
     lookX = FLAGSHIP_POS.x;
     lookY = FLAGSHIP_POS.y;
     lookZ = FLAGSHIP_POS.z;
     trackAction = true;
   } else if (stage === STAGES.VERDICT || stage === STAGES.POWERDOWN) {
-    x = isMobile ? 4.15 : 5.50;
-    y = isMobile ? 6.20 : 6.95;
-    z = isMobile ? 2.65 : 2.25;
     lookX = FLAGSHIP_POS.x;
     lookY = FLAGSHIP_POS.y + 0.75;
     lookZ = FLAGSHIP_POS.z;
     trackAction = true;
   }
 
-  // Точка комфортного положения справа перед камерой (используется для мягкого подлёта к камере и облёта, если камера сзади/слева)
-  const sideFlank = isMobile ? 3.65 : 5.10;
-  const fwdFlank = Math.min(7.4, Math.max(3.4, distXZ * 0.34));
-  const camSideX = tgtX + rx * sideFlank + fx * fwdFlank;
-  const camSideZ = tgtZ + rz * sideFlank + fz * fwdFlank;
-
-  // Проверяем, находится ли камера на другой стороне платформы относительно базовой точки
-  const homeLen = Math.max(0.001, Math.hypot(x, z));
-  const camSideDot = (x / homeLen) * fx + (z / homeLen) * fz;
-
-  if (isRecording) {
-    // При нажатии записи голоса помощник заметно подлетает ближе к камере (сохраняя удобный обзор проекции)
-    const recDist = isMobile ? 7.6 : 6.8;
-    const recSide = isMobile ? 1.65 : 2.35;
-    const pullFwd = Math.max(3.2, distXZ - recDist);
-    x = tgtX + rx * recSide + fx * pullFwd;
-    z = tgtZ + rz * recSide + fz * pullFwd;
-    const recY = Math.min(7.0, Math.max(1.3, camY + 1.15));
-    y = y * 0.30 + recY * 0.70;
-  } else if (camSideDot < -0.18) {
-    // Камера зашла на обратную/дальнюю сторону куба: помощник перелетает вокруг платформы на сторону камеры
-    x = camSideX;
-    z = camSideZ;
-    if (!trackAction || engagingUser) {
-      const camFollowY = Math.min(6.8, Math.max(1.35, camY + 1.25));
-      y = y * 0.45 + camFollowY * 0.55;
-    }
-  } else if (userCameraOverride || engagingUser) {
-    // В передней полусфере: остаётся в своей зоне, поворачивается на месте к камере и лишь слегка подлетает за ней
-    const subtlePull = engagingUser ? 0.36 : 0.24;
-    x += (camSideX - x) * subtlePull;
-    z += (camSideZ - z) * subtlePull;
-    if (!trackAction || engagingUser) {
-      const camFollowY = Math.min(6.6, Math.max(1.35, camY + 1.20));
-      y += (camFollowY - y) * (engagingUser ? 0.32 : 0.18);
-    }
-  }
-
   out.x = x;
   out.y = y;
   out.z = z;
   enforceSecudexObstacleClearance(out, out);
-  x = out.x;
-  y = out.y;
-  z = out.z;
+  const finalX = out.x;
+  const finalY = out.y;
+  const finalZ = out.z;
 
-  // При обращении к пользователю (клик по корпусу, речь, запись голоса) или в обзоре — полный поворот на камеру
+  // При обращении к пользователю (клик по корпусу, речь, запись голоса) или в обзоре — поворот к камере на месте
   if (engagingUser || isRecording || !trackAction) {
     lookX = camX;
     lookY = camY + 0.15;
     lookZ = camZ;
   }
 
-  // При нажатии курсором на экран или кнопку — помощник поворачивается к точке нажатия (через 2 с возвращается к камере)
+  // При нажатии курсором на экран или кнопку — помощник поворачивается к точке нажатия (через 2 с возвращается)
   let headTiltZ = 0;
   const rawPtrWeight = Number.isFinite(pointerLookTarget?.weight)
     ? Math.min(1, Math.max(0, pointerLookTarget.weight))
@@ -1440,14 +1378,14 @@ export function computeAssistantStageBehavior({
     lookZ += (pointerLookTarget.z - lookZ) * ptrW;
 
     // Лёгкий живой наклон головы (любопытство при взгляде на клик пользователя)
-    const sideDelta = (pointerLookTarget.x - x) * rx + (pointerLookTarget.z - z) * rz;
+    const sideDelta = (pointerLookTarget.x - finalX) * rx + (pointerLookTarget.z - finalZ) * rz;
     const tiltDir = Math.max(-1, Math.min(1, sideDelta / 6.5));
     headTiltZ = -tiltDir * (pointerLookTarget.isClick ? 0.115 : 0.065) * ptrW;
   }
 
-  const dx = lookX - x;
-  const dy = lookY - y;
-  const dz = lookZ - z;
+  const dx = lookX - finalX;
+  const dy = lookY - finalY;
+  const dz = lookZ - finalZ;
   const horiz = Math.max(0.001, Math.hypot(dx, dz));
 
   const rotY = Math.atan2(dx, dz);
@@ -1686,6 +1624,1238 @@ export function computeAssistantBlinkOpenness(timeSec, reflexBlink = 0) {
   return Math.max(0.06, Math.min(1.0, openness));
 }
 
+export const RETRO_TIMER_SCAN_SECONDS = 7200;     // 02:00:00
+export const RETRO_TIMER_FLAGSHIP_SECONDS = 3600; // 01:00:00
+export const RETRO_TIMER_WINDUP_SEC = 1.15;
 
+export function formatRetroTimerClock(totalSeconds) {
+  const sec = Math.max(0, Math.round(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const hh = h < 10 ? `0${h}` : `${h}`;
+  const mm = m < 10 ? `0${m}` : `${m}`;
+  const ss = s < 10 ? `0${s}` : `${s}`;
+  return `${hh}:${mm}:${ss}`;
+}
 
+/**
+ * Блок ретро-таймера слева от платформы плавно выстраивается после заставки LOGO_PRELUDE
+ * и завершения стартового облёта INTRO, а в полярном финале мягко убирается.
+ */
+export function shouldShowRetroTimer(
+  hasPlayedStartupIntro,
+  stage,
+  stageTimer,
+  introDuration = STAGE_DURATIONS.intro,
+  guideBoardActive = false
+) {
+  if (guideBoardActive) {
+    return false;
+  }
+  if (
+    stage === STAGES.LOGO_PRELUDE ||
+    stage === STAGES.BEAM_ASCENT ||
+    stage === STAGES.WINDOW_FOCUS ||
+    stage === STAGES.WINDOW_RUSH ||
+    stage === STAGES.COLLAPSE ||
+    stage === STAGES.LOGO_REVEAL
+  ) {
+    return false;
+  }
+  if (shouldPlayStartupIntro(hasPlayedStartupIntro, stage)) {
+    return (Number.isFinite(stageTimer) ? stageTimer : 0) >= introDuration;
+  }
+  return true;
+}
 
+/**
+ * Чистая математика ретро-таймера (0 аллокаций в кадре):
+ * - До скана: 02:00:00 (ожидание).
+ * - SCAN: ускоренный обратный отсчёт 02:00:00 → 00:00:00 строго пропорционально прогрессу всего скана.
+ * - SCAN_PAUSED: быстрый завод 00:00:00 → 01:00:00 за RETRO_TIMER_WINDUP_SEC и удержание 01:00:00.
+ * - TRANSFER → ANALYSIS → VERDICT: ускоренный обратный отсчёт 01:00:00 → 00:00:00 до вердикта.
+ */
+export function computeRetroTimerState({
+  stage = STAGES.LOGO_PRELUDE,
+  stageTimer = 0,
+  pageIndex = 0,
+  pageTimer = 0,
+  hasPlayedStartupIntro = false,
+  introDuration = STAGE_DURATIONS.intro,
+  totalPages = CONTRACT_PAGES.length,
+  guideBoardActive = false,
+} = {}, out = {
+  visible: false,
+  seconds: RETRO_TIMER_SCAN_SECONDS,
+  mode: 'standby',
+  active: false,
+  colonOn: true,
+}) {
+  const safeStageTimer = Number.isFinite(stageTimer) ? Math.max(0, stageTimer) : 0;
+  const visible = shouldShowRetroTimer(hasPlayedStartupIntro, stage, safeStageTimer, introDuration, guideBoardActive);
+
+  let seconds = RETRO_TIMER_SCAN_SECONDS;
+  let mode = 'standby';
+  let active = false;
+  let colonOn = true;
+
+  if (stage === STAGES.SCAN) {
+    const pagesCount = Math.max(1, Math.floor(Number.isFinite(totalPages) ? totalPages : CONTRACT_PAGES.length));
+    const clampedPage = Math.min(pagesCount - 1, Math.max(0, Math.floor(Number.isFinite(pageIndex) ? pageIndex : 0)));
+    let totalScanDur = 0;
+    let elapsedScan = 0;
+    for (let i = 0; i < pagesCount; i++) {
+      const d = getPageDuration(i);
+      totalScanDur += d;
+      if (i < clampedPage) {
+        elapsedScan += d;
+      } else if (i === clampedPage) {
+        const curT = Number.isFinite(pageTimer) ? Math.min(d, Math.max(0, pageTimer)) : 0;
+        elapsedScan += curT;
+      }
+    }
+    const scanProgress = totalScanDur > 0 ? Math.min(1, Math.max(0, elapsedScan / totalScanDur)) : 1;
+    seconds = Math.round(RETRO_TIMER_SCAN_SECONDS * (1 - scanProgress));
+    mode = 'scan';
+    active = true;
+    colonOn = true;
+  } else if (stage === STAGES.SCAN_PAUSED) {
+    const u = Math.min(1, safeStageTimer / RETRO_TIMER_WINDUP_SEC);
+    const ease = 1 - Math.pow(1 - u, 3);
+    seconds = Math.round(RETRO_TIMER_FLAGSHIP_SECONDS * ease);
+    mode = u < 1 ? 'windup' : 'standby';
+    active = u < 1;
+    colonOn = true;
+  } else if (stage === STAGES.TRANSFER || stage === STAGES.ANALYSIS) {
+    const dTransfer = Math.max(0.1, STAGE_DURATIONS.transfer);
+    const dAnalysis = Math.max(0.1, STAGE_DURATIONS.analysis);
+    const totalFlagshipDur = dTransfer + dAnalysis;
+    const elapsed = stage === STAGES.TRANSFER
+      ? Math.min(dTransfer, safeStageTimer)
+      : dTransfer + Math.min(dAnalysis, safeStageTimer);
+    const p = Math.min(1, Math.max(0, elapsed / totalFlagshipDur));
+    seconds = Math.round(RETRO_TIMER_FLAGSHIP_SECONDS * (1 - p));
+    mode = 'flagship';
+    active = true;
+    colonOn = true;
+  } else if (
+    stage === STAGES.VERDICT ||
+    stage === STAGES.POWERDOWN ||
+    stage === STAGES.BEAM_ASCENT ||
+    stage === STAGES.WINDOW_FOCUS ||
+    stage === STAGES.WINDOW_RUSH ||
+    stage === STAGES.COLLAPSE ||
+    stage === STAGES.LOGO_REVEAL
+  ) {
+    seconds = 0;
+    mode = 'verdict';
+    active = true;
+    colonOn = true;
+  }
+
+  out.visible = visible;
+  out.seconds = seconds;
+  out.mode = mode;
+  out.active = active;
+  out.colonOn = colonOn;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Доска-путеводитель по SECUDEX: отход камеры на шаг + оптимальный масштаб +
+// позиция нависающего сверху ИИ-помощника (0 аллокаций в кадре)
+// ---------------------------------------------------------------------------
+export const GUIDE_BOARD_PHASES = Object.freeze({
+  IDLE: 'idle',
+  STEPPING_BACK: 'stepping_back',
+  ASSISTANT_ARRIVING: 'assistant_arriving',
+  BUILDING: 'building',
+  OPEN: 'open',
+  CLOSING: 'closing',
+  DONE: 'done',
+});
+
+export const GUIDE_STEP_BACK_SEC = 1.15;
+export const GUIDE_ASSISTANT_ARRIVE_SEC = 0.95;
+export const GUIDE_BUILD_SEC = 0.85;
+export const GUIDE_RETURN_SEC = 0.90;
+
+export const GUIDE_BOARD_BASE_W = 3.24;
+export const GUIDE_BOARD_BASE_H = 4.92;
+export const GUIDE_BOARD_VIEW_DIST = 7.8;
+
+/**
+ * Возвращает true, пока доска-путеводитель активна (включая шаг камеры назад, прилёт помощника, выстраивание и показ):
+ * в это время проекционная панель платформы и правая кнопка ручного вызова помощника не отображаются.
+ */
+export function isGuideBoardBlockingPlatformUi(phase) {
+  return (
+    phase === GUIDE_BOARD_PHASES.STEPPING_BACK ||
+    phase === GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING ||
+    phase === GUIDE_BOARD_PHASES.BUILDING ||
+    phase === GUIDE_BOARD_PHASES.OPEN ||
+    phase === GUIDE_BOARD_PHASES.CLOSING
+  );
+}
+
+/**
+ * Поза камеры после шага назад от финальной точки стартового облёта платформы.
+ */
+export function getGuideBoardCameraPose(isMobile = false) {
+  return {
+    pos: isMobile ? [0, 0.35, 27.6] : [0, 0.35, 22.2],
+    look: [0, 2.65, -0.3],
+    platformPos: isMobile ? [0, -0.1, 21.8] : [0, -0.1, 16.6],
+    platformLook: [0, 2.65, -0.3],
+  };
+}
+
+/**
+ * Вычисляет точную мировую позу и максимально читаемый масштаб 3D доски-путеводителя
+ * прямо перед лицом камеры, а также точку зависания ИИ-помощника чуть выше верхнего края доски.
+ */
+export function computeGuideBoardTransform({
+  camPos = { x: 0, y: 0.35, z: 22.2 },
+  lookAt = { x: 0, y: 2.35, z: -0.3 },
+  fovDeg = 45,
+  aspect = 16 / 9,
+  isMobile = false,
+  distance = GUIDE_BOARD_VIEW_DIST,
+  baseWidth = GUIDE_BOARD_BASE_W,
+  baseHeight = GUIDE_BOARD_BASE_H,
+} = {}, out = {}) {
+  const cx = Number.isFinite(camPos?.x) ? camPos.x : 0;
+  const cy = Number.isFinite(camPos?.y) ? camPos.y : 0.35;
+  const cz = Number.isFinite(camPos?.z) ? camPos.z : (isMobile ? 27.6 : 22.2);
+  const lx = Number.isFinite(lookAt?.x) ? lookAt.x : 0;
+  const ly = Number.isFinite(lookAt?.y) ? lookAt.y : 2.35;
+  const lz = Number.isFinite(lookAt?.z) ? lookAt.z : -0.3;
+
+  let fx = lx - cx;
+  let fy = ly - cy;
+  let fz = lz - cz;
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  fx /= fLen;
+  fy /= fLen;
+  fz /= fLen;
+
+  // right = normalize(fwd x worldUp(0,1,0)) = (-fz, 0, fx)
+  let rx = -fz;
+  let ry = 0;
+  let rz = fx;
+  const rLen = Math.hypot(rx, rz);
+  if (rLen > 1e-4) {
+    rx /= rLen;
+    rz /= rLen;
+  } else {
+    rx = 1;
+    rz = 0;
+  }
+
+  // camUp = right x fwd
+  let ux = ry * fz - rz * fy;
+  let uy = rz * fx - rx * fz;
+  let uz = rx * fy - ry * fx;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+
+  const safeFov = Math.min(85, Math.max(20, Number.isFinite(fovDeg) ? fovDeg : 45));
+  const safeAspect = Math.min(3.2, Math.max(0.38, Number.isFinite(aspect) ? aspect : (16 / 9)));
+  const dist = Math.max(3.5, Number.isFinite(distance) ? distance : GUIDE_BOARD_VIEW_DIST);
+
+  const visH = 2 * dist * Math.tan((safeFov * Math.PI) / 360);
+  const visW = visH * safeAspect;
+
+  // Максимально читаемый масштаб с запасом сверху под нависающего ИИ-помощника
+  const targetHRatio = isMobile ? 0.65 : 0.68;
+  const targetWRatio = isMobile ? 0.88 : 0.82;
+  const scale = Math.min(
+    (visH * targetHRatio) / Math.max(0.1, baseHeight),
+    (visW * targetWRatio) / Math.max(0.1, baseWidth)
+  );
+  const worldH = baseHeight * scale;
+  const worldW = baseWidth * scale;
+
+  // Слегка смещаем центр доски вниз по оси экрана, освобождая верхнюю зону под помощника
+  const downOffset = -visH * (isMobile ? 0.082 : 0.088);
+  const bx = cx + fx * dist + ux * downOffset;
+  const by = cy + fy * dist + uy * downOffset;
+  const bz = cz + fz * dist + uz * downOffset;
+
+  // Позиция ИИ-помощника: чуть выше верхнего края и немного ЗА доской, чтобы не перекрывать логотип и надписи
+  const assistantScale = Math.max(0.42, Math.min(0.74, (visH * (isMobile ? 0.175 : 0.195)) / 1.55));
+  const perchUp = worldH * 0.5 + 0.68 * assistantScale;
+  const behindBoardOffset = 0.72;
+  const ax = bx + ux * perchUp + fx * behindBoardOffset;
+  const ay = by + uy * perchUp + fy * behindBoardOffset;
+  const az = bz + uz * perchUp + fz * behindBoardOffset;
+
+  out.boardX = bx;
+  out.boardY = by;
+  out.boardZ = bz;
+  out.scale = scale;
+  out.worldW = worldW;
+  out.worldH = worldH;
+  out.visW = visW;
+  out.visH = visH;
+  out.fwdX = fx;
+  out.fwdY = fy;
+  out.fwdZ = fz;
+  out.upX = ux;
+  out.upY = uy;
+  out.upZ = uz;
+  out.assistantX = ax;
+  out.assistantY = ay;
+  out.assistantZ = az;
+  out.assistantScale = assistantScale;
+  return out;
+}
+
+/**
+ * Возвращает true, когда техно-столб возврата к доске-путеводителю справа от платформы
+ * должен быть виден и доступен для клика:
+ * после стартового облёта, пока доска-путеводитель не открыта и сцена не ушла в полярный финал.
+ */
+export function shouldShowGuideReturnPillar(
+  hasPlayedStartupIntro,
+  stage,
+  stageTimer,
+  introDuration = STAGE_DURATIONS.intro,
+  guideBoardActive = false
+) {
+  if (guideBoardActive) return false;
+  if (
+    stage === STAGES.LOGO_PRELUDE ||
+    stage === STAGES.BEAM_ASCENT ||
+    stage === STAGES.WINDOW_FOCUS ||
+    stage === STAGES.WINDOW_RUSH ||
+    stage === STAGES.COLLAPSE ||
+    stage === STAGES.LOGO_REVEAL
+  ) {
+    return false;
+  }
+  if (stage === STAGES.INTRO) {
+    if (shouldPlayStartupIntro(hasPlayedStartupIntro, stage)) {
+      return stageTimer >= Math.max(0.5, introDuration - 0.12);
+    }
+    return true;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Сцена «Финансовая гарантия»: кинематографичный поворот камеры на 90° на месте,
+// подлёт помощника в центр сцены, посадка в квадрат и складывание в металлическое
+// капсульное зерно (0 аллокаций в кадре).
+// ---------------------------------------------------------------------------
+export const FINANCIAL_GUARANTEE_PHASES = Object.freeze({
+  IDLE: 'idle',
+  TURNING: 'turning',
+  DESCENDING: 'descending',
+  FOLDING: 'folding',
+  SEED_REST: 'seed_rest',
+  SEED_WARMUP: 'seed_warmup',
+  ROOM_TRANSFORM: 'room_transform',
+  ROOM_READY: 'room_ready',
+});
+
+export const FINANCIAL_GUARANTEE_FLOOR_Y = 0.1 - CUBE_HALF - 0.89;
+export const FINANCIAL_TURN_SEC = 1.85;
+export const FINANCIAL_FLIGHT_START_SEC = 0.18;
+export const FINANCIAL_FLIGHT_END_SEC = 2.45;
+export const FINANCIAL_DESCEND_END_SEC = 3.45;
+export const FINANCIAL_FOLD_END_SEC = 5.15;
+export const FINANCIAL_SEED_WARMUP_SEC = 2.00;
+export const FINANCIAL_WARMUP_END_SEC = FINANCIAL_FOLD_END_SEC + FINANCIAL_SEED_WARMUP_SEC;
+export const FINANCIAL_ROOM_BUILD_SEC = 3.60;
+export const FINANCIAL_ROOM_BUILD_END_SEC = FINANCIAL_WARMUP_END_SEC + FINANCIAL_ROOM_BUILD_SEC;
+export const FINANCIAL_FLOOR2_BASE_Y = 7.10;
+export const FINANCIAL_LIFT_FLOOR_COUNT = 4;
+export const FINANCIAL_LIFT_TOP_Y = 25.6;
+export const FINANCIAL_SCENARIO1_DOORS_SEC = 1.10;
+export const FINANCIAL_SCENARIO1_DURATION_SEC = 3.25;
+export const FINANCIAL_SCENARIO2_EXIT_SEC = 1.65;
+export const FINANCIAL_SCENARIO2_LIFT_START_SEC = 1.65;
+export const FINANCIAL_SCENARIO2_LIFT_SEC = 10.25;
+export const FINANCIAL_SCENARIO2_RETRACT_END_SEC = 11.65;
+export const FINANCIAL_SCENARIO2_CUT_SEC = 12.35;
+export const FINANCIAL_SCENARIO2_DURATION_SEC = 14.40;
+
+function fgClamp01(v) {
+  return v <= 0 ? 0 : (v >= 1 ? 1 : v);
+}
+
+function fgSmooth(v) {
+  const c = fgClamp01(v);
+  return c * c * (3 - 2 * c);
+}
+
+function fgQuintic(v) {
+  const c = fgClamp01(v);
+  if (c <= 0) return 0;
+  if (c >= 1 - 1e-12) return 1;
+  return fgClamp01(c * c * c * (c * (c * 6 - 15) + 10));
+}
+
+/**
+ * Вычисляет мировой якорь боковой сцены-капсулы строго на ±90° по горизонтали от текущего
+ * направления взгляда камеры (камера остаётся на месте!).
+ * turnSign = -1 — поворот налево (-90°, «Финансовая гарантия»);
+ * turnSign = +1 — поворот направо (+90°, «Участие юриста»).
+ */
+export function computeFinancialGuaranteeSceneAnchor({
+  camPos = { x: 0, y: 0.35, z: 22.2 },
+  lookAt = { x: 0, y: 2.65, z: -0.3 },
+  floorY = FINANCIAL_GUARANTEE_FLOOR_Y,
+  isMobile = false,
+  turnSign = -1,
+  enableRoomBuild = false,
+  startAssistantPos = null,
+  startAssistantScale = null,
+} = {}, out = {}) {
+  const cx = Number.isFinite(camPos?.x) ? camPos.x : 0;
+  const cy = Number.isFinite(camPos?.y) ? camPos.y : 0.35;
+  const cz = Number.isFinite(camPos?.z) ? camPos.z : (isMobile ? 27.6 : 22.2);
+
+  const lx = Number.isFinite(lookAt?.x) ? lookAt.x : 0;
+  const ly = Number.isFinite(lookAt?.y) ? lookAt.y : 2.65;
+  const lz = Number.isFinite(lookAt?.z) ? lookAt.z : -0.3;
+
+  let fx = lx - cx;
+  let fz = lz - cz;
+  const fHoriz = Math.hypot(fx, fz);
+  if (fHoriz > 1e-4) {
+    fx /= fHoriz;
+    fz /= fHoriz;
+  } else {
+    fx = 0;
+    fz = -1;
+  }
+  const dy0 = ly - cy;
+  const pitch0 = Math.atan2(dy0, Math.max(1e-3, fHoriz));
+
+  // Поворот на ровно ±90° вокруг мировой оси Y:
+  // right = fwd0 x worldUp = (-fz, 0, fx) для turnSign = +1 (направо),
+  // left  = -right         = (fz, 0, -fx) для turnSign = -1 (налево).
+  const sign = turnSign < 0 ? -1 : 1;
+  const r90x = -fz * sign;
+  const r90z = fx * sign;
+
+  const safeFloorY = Number.isFinite(floorY) ? floorY : FINANCIAL_GUARANTEE_FLOOR_Y;
+  const roomBuildEnabled = Boolean(enableRoomBuild);
+  // Архитектурная дистанция без эффекта «миниатюрности»:
+  // весь 1-й этаж, правый блок со щитом SECUDEX и столб «ВЕРНУТЬСЯ НАЗАД» целиком входят в экран 16:9 с запасом справа,
+  // а 2-й этаж (FINANCIAL_FLOOR2_BASE_Y = 7.10) до нажатия Сценария 2 остаётся строго выше верхнего среза кадра.
+  const stageDist = roomBuildEnabled
+    ? (isMobile ? 11.8 : 9.15)
+    : (isMobile ? 9.4 : 7.8);
+
+  // Локальная ось +X комнаты (вправо от зрителя): центрируем 1-й этаж + правый столб возврата по оптической оси!
+  const right90X = -r90z;
+  const right90Z = r90x;
+  const centerShiftRight = roomBuildEnabled ? (isMobile ? 1.18 : 1.38) : 0;
+
+  const lookCenterX = cx + r90x * stageDist;
+  const lookCenterZ = cz + r90z * stageDist;
+
+  const squareX = lookCenterX - right90X * centerShiftRight;
+  const squareY = safeFloorY;
+  const squareZ = lookCenterZ - right90Z * centerShiftRight;
+
+  // Итоговая точка взгляда: на архитектурном горизонте 1-го этажа (2-й этаж на y=7.10 полностью выше верхнего края кадра)
+  const targetLookY = safeFloorY + (roomBuildEnabled
+    ? (isMobile ? 1.24 : 1.32)
+    : (isMobile ? 0.68 : 0.56));
+  const pitch1 = Math.atan2(targetLookY - cy, stageDist);
+  const cosPitch1 = Math.cos(pitch1);
+  const sinPitch1 = Math.sin(pitch1);
+  const look90X = cx + r90x * cosPitch1 * stageDist;
+  const look90Y = cy + sinPitch1 * stageDist;
+  const look90Z = cz + r90z * cosPitch1 * stageDist;
+
+  // Ориентация квадрата, техно-комнаты и помощника строго лицом к неподвижной камере
+  const facingYaw = Math.atan2(-r90x, -r90z);
+
+  const hoverY = safeFloorY + (roomBuildEnabled
+    ? (isMobile ? 2.28 : 2.12)
+    : (isMobile ? 1.98 : 1.82));
+  const landY = safeFloorY + 0.88;
+  const seedY = safeFloorY + 0.34;
+  const heroScale = roomBuildEnabled
+    ? (isMobile ? 0.98 : 1.04)
+    : (isMobile ? 0.78 : 0.84);
+
+  // Точка старта помощника (над доской-путеводителем или его текущая мировая позиция)
+  const startX = Number.isFinite(startAssistantPos?.x) ? startAssistantPos.x : (cx + fx * 7.8);
+  const startY = Number.isFinite(startAssistantPos?.y) ? startAssistantPos.y : (cy + 2.85);
+  const startZ = Number.isFinite(startAssistantPos?.z) ? startAssistantPos.z : (cz + fz * 7.8);
+  const startSc = Number.isFinite(startAssistantScale) && startAssistantScale > 0.1 ? startAssistantScale : 0.64;
+
+  // Две контрольные точки плавной дуги Безье в кадре параллельно повороту камеры (углы ~36° и ~80°)
+  const c1a = 0.63;
+  const c1x = fx * Math.cos(c1a) + r90x * Math.sin(c1a);
+  const c1z = fz * Math.cos(c1a) + r90z * Math.sin(c1a);
+  const c1Dist = stageDist * 1.16;
+
+  const c2a = 1.40;
+  const c2x = fx * Math.cos(c2a) + r90x * Math.sin(c2a);
+  const c2z = fz * Math.cos(c2a) + r90z * Math.sin(c2a);
+  const c2Dist = stageDist * 1.04;
+
+  out.camPosX = cx;
+  out.camPosY = cy;
+  out.camPosZ = cz;
+  out.fwd0X = fx;
+  out.fwd0Z = fz;
+  out.fwd90X = r90x;
+  out.fwd90Z = r90z;
+  out.turnSign = sign;
+  out.enableRoomBuild = roomBuildEnabled;
+  out.pitch0 = pitch0;
+  out.pitch1 = pitch1;
+  out.stageDist = stageDist;
+  out.facingYaw = facingYaw;
+
+  out.squareX = squareX;
+  out.squareY = squareY;
+  out.squareZ = squareZ;
+  out.look90X = look90X;
+  out.look90Y = look90Y;
+  out.look90Z = look90Z;
+
+  out.hoverY = hoverY;
+  out.landY = landY;
+  out.seedY = seedY;
+  out.heroScale = heroScale;
+
+  out.startX = startX;
+  out.startY = startY;
+  out.startZ = startZ;
+  out.startScale = startSc;
+
+  out.ctrl1X = cx + c1x * c1Dist;
+  out.ctrl1Y = Math.max(startY + 0.25, hoverY + 2.15);
+  out.ctrl1Z = cz + c1z * c1Dist;
+
+  out.ctrl2X = cx + c2x * c2Dist;
+  out.ctrl2Y = hoverY + 1.12;
+  out.ctrl2Z = cz + c2z * c2Dist;
+
+  return out;
+}
+
+/**
+ * Рассчитывает непрерывное состояние кинематографичной сцены «Финансовая гарантия»
+ * на момент времени elapsedSec >= 0 (0 аллокаций).
+ */
+export function computeFinancialGuaranteeState(elapsedSec, anchor, out = {}) {
+  const t = Math.max(0, Number.isFinite(elapsedSec) ? elapsedSec : 0);
+
+  // 1. Кинематографичный поворот камеры на 90° строго на месте (camPos не сдвигается ни на миллиметр!)
+  const turnT = fgClamp01(t / FINANCIAL_TURN_SEC);
+  const turnEase = fgQuintic(turnT);
+  const theta = Math.PI * 0.5 * turnEase;
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+
+  const dirX = anchor.fwd0X * cosT + anchor.fwd90X * sinT;
+  const dirZ = anchor.fwd0Z * cosT + anchor.fwd90Z * sinT;
+  const pitch = anchor.pitch0 + (anchor.pitch1 - anchor.pitch0) * turnEase;
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+
+  const lookX = anchor.camPosX + dirX * cosP * anchor.stageDist;
+  const lookY = anchor.camPosY + sinP * anchor.stageDist;
+  const lookZ = anchor.camPosZ + dirZ * cosP * anchor.stageDist;
+  const sign = (anchor.turnSign ?? -1) < 0 ? -1 : 1;
+  // Деликатный кинематографичный микро-крен горизонта в пике разворота (ровно 0 в начале и конце)
+  const bankRoll = -sign * Math.sin(Math.PI * turnEase) * 0.026;
+
+  // 2. Проявление посадочного квадрата, импульс касания и фиксация угловых захватов
+  const squareReveal = fgSmooth((t - 0.42) / 1.15);
+  const touchdownRaw = fgClamp01((t - 3.28) / 0.85);
+  const touchdownPulse = touchdownRaw > 0 && touchdownRaw < 1
+    ? Math.sin(touchdownRaw * Math.PI) * (1 - touchdownRaw * 0.35)
+    : 0;
+  const squareLock = fgSmooth((t - 4.45) / 0.70);
+
+  // 3. Полёт помощника в центр сцены -> вертикальная посадка в квадрат -> механическое складывание
+  const flightT = fgClamp01((t - FINANCIAL_FLIGHT_START_SEC) / (FINANCIAL_FLIGHT_END_SEC - FINANCIAL_FLIGHT_START_SEC));
+  const flightEase = fgQuintic(flightT);
+
+  const descendT = fgClamp01((t - FINANCIAL_FLIGHT_END_SEC) / (FINANCIAL_DESCEND_END_SEC - FINANCIAL_FLIGHT_END_SEC));
+  const descendEase = fgQuintic(descendT);
+
+  const foldT = fgClamp01((t - FINANCIAL_DESCEND_END_SEC) / (FINANCIAL_FOLD_END_SEC - FINANCIAL_DESCEND_END_SEC));
+  const retractEase = fgSmooth(foldT / 0.58);
+
+  let ax;
+  let ay;
+  let az;
+  let aScale;
+  let aRotX = 0;
+  let aRotY = anchor.facingYaw;
+  let aRotZ = 0;
+  let thrusterPower = 0.25;
+
+  if (t < FINANCIAL_FLIGHT_END_SEC) {
+    // Кубическая дуга Безье из точки над доской прямо в центр новой сцены над квадратом
+    const u = flightEase;
+    const inv = 1 - u;
+    const inv2 = inv * inv;
+    const u2 = u * u;
+    ax = inv2 * inv * anchor.startX
+      + 3 * inv2 * u * anchor.ctrl1X
+      + 3 * inv * u2 * anchor.ctrl2X
+      + u2 * u * anchor.squareX;
+    ay = inv2 * inv * anchor.startY
+      + 3 * inv2 * u * anchor.ctrl1Y
+      + 3 * inv * u2 * anchor.ctrl2Y
+      + u2 * u * anchor.hoverY;
+    az = inv2 * inv * anchor.startZ
+      + 3 * inv2 * u * anchor.ctrl1Z
+      + 3 * inv * u2 * anchor.ctrl2Z
+      + u2 * u * anchor.squareZ;
+
+    aScale = anchor.startScale + (anchor.heroScale - anchor.startScale) * fgSmooth(flightT);
+
+    // Плавный доворот корпуса в сторону камеры + авиационный крен в вираже
+    const startYaw = Math.atan2(-anchor.fwd0X, -anchor.fwd0Z);
+    let dYaw = anchor.facingYaw - startYaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const yawEase = fgSmooth(Math.min(1, flightT * 1.12));
+    aRotY = startYaw + dYaw * yawEase;
+
+    const arcEnergy = Math.sin(flightT * Math.PI);
+    aRotZ = -sign * arcEnergy * 0.22;
+    aRotX = 0.14 * arcEnergy;
+    thrusterPower = 0.35 + arcEnergy * 0.75;
+  } else if (t < FINANCIAL_DESCEND_END_SEC) {
+    // Плавная вертикальная посадка точно в центр квадрата
+    ax = anchor.squareX;
+    ay = anchor.hoverY + (anchor.landY - anchor.hoverY) * descendEase;
+    az = anchor.squareZ;
+    aScale = anchor.heroScale;
+
+    // Небольшой «кивок» торможения при зависании и плавное выравнивание в момент касания
+    aRotX = Math.sin(descendT * Math.PI) * 0.08;
+    aRotY = anchor.facingYaw;
+    aRotZ = 0;
+    thrusterPower = 0.26 * (1 - descendEase * 0.72);
+  } else {
+    // Складывание внутрь металлического капсульного зерна в центре гнезда квадрата
+    ax = anchor.squareX;
+    ay = anchor.landY + (anchor.seedY - anchor.landY) * retractEase;
+    az = anchor.squareZ;
+    aScale = anchor.heroScale * (1 - retractEase * 0.84);
+    aRotX = retractEase * 0.22;
+    aRotY = anchor.facingYaw + sign * retractEase * (Math.PI * 0.5);
+    aRotZ = 0;
+    thrusterPower = 0.08 * (1 - retractEase);
+  }
+
+  // Закрытие глаз визора при посадке и перед складыванием
+  const visorClose = fgSmooth((t - 3.12) / 0.68);
+
+  // Артикуляция металлического капсульного зерна (4 изогнутых лепестка, 2 торцевые крышки, стопорное кольцо)
+  const seedReveal = fgSmooth((foldT - 0.14) / 0.26);
+  let petalClose = fgQuintic((foldT - 0.24) / 0.64);
+  let capLock = fgQuintic((foldT - 0.54) / 0.38);
+  let ringLock = fgQuintic((foldT - 0.76) / 0.24);
+  const seamFlashA = Math.exp(-Math.pow((foldT - 0.56) / 0.12, 2));
+  const seamFlashB = Math.exp(-Math.pow((foldT - 0.93) / 0.06, 2)) * 0.72;
+  let seamFlash = foldT > 0.15 && foldT < 1.0 ? Math.min(1, seamFlashA + seamFlashB) : 0;
+
+  // 4. Прогрев капсулы (ровно 2 секунды при полностью статичной камере) -> трансформация в 1-й этаж техно-комнаты
+  const enableRoomBuild = Boolean(anchor.enableRoomBuild);
+  const warmupProgress = enableRoomBuild
+    ? fgClamp01((t - FINANCIAL_FOLD_END_SEC) / FINANCIAL_SEED_WARMUP_SEC)
+    : 0;
+  const warmupEase = fgSmooth(warmupProgress);
+  const roomBuildProgress = enableRoomBuild
+    ? fgClamp01((t - FINANCIAL_WARMUP_END_SEC) / FINANCIAL_ROOM_BUILD_SEC)
+    : 0;
+
+  let seedFade = 1;
+  let squareFade = 1;
+  let seedUnfold = 0;
+  let blueprintReveal = 0;
+  let centralBuild = 0;
+  let liftBuild = 0;
+  let rearBuild = 0;
+  let rightBuild = 0;
+  let shieldReveal = 0;
+  let liftThrust = 0;
+  let roomVisible = false;
+
+  if (enableRoomBuild) {
+    // Нарастающий световой импульс прогрева внутри швов капсулы на излёте 2-секундной паузы
+    if (warmupProgress > 0 && roomBuildProgress <= 0) {
+      const chargeRamp = fgSmooth((warmupProgress - 0.12) / 0.88);
+      const chargeRipple = 0.5 + 0.5 * Math.sin(warmupProgress * Math.PI * 5.0);
+      seamFlash = Math.max(seamFlash, chargeRamp * (0.32 + 0.28 * chargeRipple));
+    }
+
+    if (roomBuildProgress > 0) {
+      // Капсула расщёлкивает замок, раздвигает 4 титановых лепестка и вплавляется в фундамент лифтовой шахты
+      const ringUnlock = fgQuintic(roomBuildProgress / 0.13);
+      const capUnlock = fgQuintic((roomBuildProgress - 0.03) / 0.16);
+      const petalOpen = fgQuintic((roomBuildProgress - 0.05) / 0.20);
+      ringLock = Math.max(0, ringLock * (1 - ringUnlock));
+      capLock = Math.max(0, capLock * (1 - capUnlock));
+      petalClose = Math.max(0, petalClose * (1 - petalOpen));
+      seedUnfold = petalOpen;
+
+      const unfoldBurst = Math.exp(-Math.pow((roomBuildProgress - 0.11) / 0.075, 2));
+      seamFlash = Math.min(1, Math.max(seamFlash, unfoldBurst * 0.95));
+
+      seedFade = 1 - fgSmooth((roomBuildProgress - 0.14) / 0.17);
+      squareFade = 1 - fgSmooth((roomBuildProgress - 0.10) / 0.28);
+    }
+
+    // Проекция силового контура 1-го этажа на пол во второй половине 2-сек прогрева -> плавное затухание при сборке
+    const bpIn = fgSmooth((warmupProgress - 0.18) / 0.78);
+    const bpOut = 1 - fgSmooth((roomBuildProgress - 0.42) / 0.36);
+    blueprintReveal = bpIn * bpOut;
+
+    // Пошаговая архитектурная сборка модулей 1-го этажа:
+    // 1) центральная шахта техно-лифта -> 2) кабина лифта -> 3) задний блок -> 4) правый блок -> 5) 3D-щит SECUDEX + тяга лифта
+    centralBuild = fgQuintic((roomBuildProgress - 0.04) / 0.44);
+    liftBuild = fgQuintic((roomBuildProgress - 0.22) / 0.42);
+    rearBuild = fgQuintic((roomBuildProgress - 0.34) / 0.42);
+    rightBuild = fgQuintic((roomBuildProgress - 0.46) / 0.42);
+    shieldReveal = fgQuintic((roomBuildProgress - 0.66) / 0.34);
+    liftThrust = fgSmooth((roomBuildProgress - 0.58) / 0.40);
+    roomVisible = blueprintReveal > 0.004 || roomBuildProgress > 0.001;
+  }
+
+  let phase = FINANCIAL_GUARANTEE_PHASES.TURNING;
+  if (enableRoomBuild) {
+    if (t >= FINANCIAL_ROOM_BUILD_END_SEC) {
+      phase = FINANCIAL_GUARANTEE_PHASES.ROOM_READY;
+    } else if (t >= FINANCIAL_WARMUP_END_SEC) {
+      phase = FINANCIAL_GUARANTEE_PHASES.ROOM_TRANSFORM;
+    } else if (t >= FINANCIAL_FOLD_END_SEC) {
+      phase = FINANCIAL_GUARANTEE_PHASES.SEED_WARMUP;
+    } else if (t >= FINANCIAL_DESCEND_END_SEC) {
+      phase = FINANCIAL_GUARANTEE_PHASES.FOLDING;
+    } else if (t >= FINANCIAL_TURN_SEC) {
+      phase = FINANCIAL_GUARANTEE_PHASES.DESCENDING;
+    }
+  } else if (t >= FINANCIAL_FOLD_END_SEC) {
+    phase = FINANCIAL_GUARANTEE_PHASES.SEED_REST;
+  } else if (t >= FINANCIAL_DESCEND_END_SEC) {
+    phase = FINANCIAL_GUARANTEE_PHASES.FOLDING;
+  } else if (t >= FINANCIAL_TURN_SEC) {
+    phase = FINANCIAL_GUARANTEE_PHASES.DESCENDING;
+  }
+
+  out.phase = phase;
+  out.turnProgress = turnT;
+  out.turnEase = turnEase;
+  out.camX = anchor.camPosX;
+  out.camY = anchor.camPosY;
+  out.camZ = anchor.camPosZ;
+  out.lookX = lookX;
+  out.lookY = lookY;
+  out.lookZ = lookZ;
+  out.bankRoll = bankRoll;
+
+  out.squareReveal = squareReveal * squareFade;
+  out.touchdownPulse = touchdownPulse;
+  out.touchdownWave = touchdownRaw;
+  out.squareLock = squareLock;
+
+  out.flightProgress = flightT;
+  out.descendProgress = descendT;
+  out.foldProgress = foldT;
+  out.retractProgress = retractEase;
+  out.visorClose = visorClose;
+
+  out.assistantX = ax;
+  out.assistantY = ay;
+  out.assistantZ = az;
+  out.assistantScale = aScale;
+  out.assistantRotX = aRotX;
+  out.assistantRotY = aRotY;
+  out.assistantRotZ = aRotZ;
+  out.thrusterPower = thrusterPower;
+  out.assistantVisible = foldT < 0.62;
+
+  out.seedVisible = foldT > 0.14 && seedFade > 0.01;
+  out.seedReveal = seedReveal * seedFade;
+  out.seedFade = seedFade;
+  out.seedUnfold = seedUnfold;
+  out.petalClose = petalClose;
+  out.capLock = capLock;
+  out.ringLock = ringLock;
+  out.seamFlash = seamFlash;
+
+  out.enableRoomBuild = enableRoomBuild;
+  out.warmupProgress = warmupProgress;
+  out.warmupEase = warmupEase;
+  out.roomBuildProgress = roomBuildProgress;
+  out.blueprintReveal = blueprintReveal;
+  out.centralBuild = centralBuild;
+  out.liftBuild = liftBuild;
+  out.rearBuild = rearBuild;
+  out.rightBuild = rightBuild;
+  out.shieldReveal = shieldReveal;
+  out.liftThrust = liftThrust;
+  out.roomVisible = roomVisible;
+
+  return out;
+}
+
+/**
+ * Преобразует локальную точку (lx, ly, lz) внутри комнаты «Финансовая гарантия»
+ * в мировые координаты относительно якоря anchor (0 аллокаций).
+ * Локальный +Z смотрит на камеру (-fwd90), локальный +X направлен вправо (-fwd90Z, +fwd90X).
+ */
+function financialLocalToWorld(anchor, lx, ly, lz, out, keyPrefix) {
+  const fx = Number.isFinite(anchor?.fwd90X) ? anchor.fwd90X : -1;
+  const fz = Number.isFinite(anchor?.fwd90Z) ? anchor.fwd90Z : 0;
+  const rightX = -fz;
+  const rightZ = fx;
+  const baseX = Number.isFinite(anchor?.squareX) ? anchor.squareX : 0;
+  const baseY = Number.isFinite(anchor?.squareY) ? anchor.squareY : FINANCIAL_GUARANTEE_FLOOR_Y;
+  const baseZ = Number.isFinite(anchor?.squareZ) ? anchor.squareZ : 0;
+
+  out[`${keyPrefix}X`] = baseX + rightX * lx - fx * lz;
+  out[`${keyPrefix}Y`] = baseY + ly;
+  out[`${keyPrefix}Z`] = baseZ + rightZ * lx - fz * lz;
+}
+
+/**
+ * Рассчитывает непрерывное состояние Сценария 1 на 1-м этаже «Финансовой гарантии» (0 аллокаций):
+ * - rearDoorsOpen (0..1, 0.0–1.1 с): разъезд задних лифтовых створок влево/вправо;
+ * - shieldWallAdvance (0..1, 0.4–2.5 с): выезд задней стены правого блока со щитом «S» вперёд;
+ * - contractBoomExtend (0..1, 0.5–2.6 с): выезд горизонтального штатива-пюпитра с договором в центр;
+ * - shieldVioletGlow (0 → пик ~1.38 → стационарные 1.0): ровно один импульс активации, затем ровное фиолетовое свечение.
+ */
+export function computeFinancialScenario1State(elapsedSec, active = false, out = {}) {
+  if (!active) {
+    out.active = false;
+    out.elapsed = 0;
+    out.rearDoorsOpen = 0;
+    out.contractBoomExtend = 0;
+    out.riskOverlayAlpha = 0;
+    out.shieldWallAdvance = 0;
+    out.shieldVioletGlow = 0;
+    out.shieldPulsePeak = 0;
+    out.cameraFocusProgress = 0;
+    out.settled = false;
+    return out;
+  }
+
+  const t = Math.max(0, Number.isFinite(elapsedSec) ? elapsedSec : 0);
+  const rearDoorsOpen = fgQuintic(t / FINANCIAL_SCENARIO1_DOORS_SEC);
+  const shieldWallAdvance = fgQuintic((t - 0.40) / 2.10);
+  const contractBoomExtend = fgQuintic((t - 0.50) / 2.10);
+  const riskOverlayAlpha = fgSmooth((t - 1.15) / 0.75);
+
+  // Одиночный импульс-вспышка при фиксации стены со щитом «S» на переднем рубеже,
+  // затем стабильное постоянное свечение 1.0 без бесконечного мигания.
+  const baseGlow = fgSmooth((t - 1.50) / 0.88);
+  const pulseBell = t > 2.00 && t < FINANCIAL_SCENARIO1_DURATION_SEC
+    ? Math.exp(-Math.pow((t - 2.55) / 0.22, 2)) * (1 - fgSmooth((t - 2.95) / 0.30))
+    : 0;
+  const shieldPulsePeak = pulseBell * 0.38;
+  const shieldVioletGlow = baseGlow + shieldPulsePeak;
+  const cameraFocusProgress = fgQuintic(t / 1.85);
+
+  out.active = true;
+  out.elapsed = t;
+  out.rearDoorsOpen = rearDoorsOpen;
+  out.contractBoomExtend = contractBoomExtend;
+  out.riskOverlayAlpha = riskOverlayAlpha;
+  out.shieldWallAdvance = shieldWallAdvance;
+  out.shieldVioletGlow = shieldVioletGlow;
+  out.shieldPulsePeak = shieldPulsePeak;
+  out.cameraFocusProgress = cameraFocusProgress;
+  out.settled = t >= FINANCIAL_SCENARIO1_DURATION_SEC;
+
+  return out;
+}
+
+/**
+ * Рассчитывает позу камеры для крупного читаемого плана Сценария 1 на 1-м этаже:
+ * одновременно в кадре крупно читается выехавший договор в центре и передняя стена со щитом «S» справа.
+ */
+export function computeFinancialScenario1CameraPose(anchor, progress = 1, isMobile = false, out = {}) {
+  const p = fgQuintic(progress);
+  const startCamX = Number.isFinite(anchor?.camPosX) ? anchor.camPosX : 0;
+  const startCamY = Number.isFinite(anchor?.camPosY) ? anchor.camPosY : 0.35;
+  const startCamZ = Number.isFinite(anchor?.camPosZ) ? anchor.camPosZ : 22.2;
+  const startLookX = Number.isFinite(anchor?.look90X) ? anchor.look90X : 0;
+  const startLookY = Number.isFinite(anchor?.look90Y) ? anchor.look90Y : 0;
+  const startLookZ = Number.isFinite(anchor?.look90Z) ? anchor.look90Z : 0;
+
+  // Целевые локальные координаты камеры и взгляда на 1-м этаже:
+  // крупный читаемый план договора в центре + видимый оригинальный 3D-щит «S» справа
+  const localCamX = isMobile ? 0.56 : 0.64;
+  const localCamY = isMobile ? 2.02 : 1.88;
+  const localCamZ = isMobile ? 6.85 : 4.75;
+
+  const localLookX = isMobile ? 0.62 : 0.72;
+  const localLookY = 1.76;
+  const localLookZ = 0.82;
+
+  financialLocalToWorld(anchor, localCamX, localCamY, localCamZ, out, 'targetCam');
+  financialLocalToWorld(anchor, localLookX, localLookY, localLookZ, out, 'targetLook');
+
+  out.camX = startCamX + (out.targetCamX - startCamX) * p;
+  out.camY = startCamY + (out.targetCamY - startCamY) * p;
+  out.camZ = startCamZ + (out.targetCamZ - startCamZ) * p;
+  out.lookX = startLookX + (out.targetLookX - startLookX) * p;
+  out.lookY = startLookY + (out.targetLookY - startLookY) * p;
+  out.lookZ = startLookZ + (out.targetLookZ - startLookZ) * p;
+  out.progress = p;
+  return out;
+}
+
+/**
+ * Рассчитывает непрерывное состояние Сценария 2 («Заседание суда») с вертикальным пролётом
+ * сквозь 4 разных этажа-среды, боковым платиновым отчётом SECUDEX, фиксацией 3 из 4 рисков,
+ * нетронутым 4-м риском, закрытием створок и кинематографичным затуханием в Зал суда (0 аллокаций).
+ */
+export function computeFinancialScenario2State(elapsedSec, active = false, out = {}) {
+  if (!active) {
+    out.active = false;
+    out.elapsed = 0;
+    out.doorsOpen = 0;
+    out.contractExtend = 0;
+    out.riskOverlayAlpha = 0;
+    out.beamFadeOut = 0;
+    out.liftAscend = 0;
+    out.liftWorldOffsetY = 0;
+    out.activeShaftTier = 0;
+    out.sideReportReveal = 0;
+    out.riskFixed0 = 0;
+    out.riskFixed1 = 0;
+    out.riskFixed2 = 0;
+    out.riskFixed3 = 0;
+    out.riskTransferPulse = 0;
+    out.riskTransferIndex = -1;
+    out.scanBarProgress = 0;
+    out.scanBarRiskIndex = -1;
+    out.topDoorsClose = 0;
+    out.cinematicDarkness = 0;
+    out.lightScale = 1;
+    out.inCourtroom = false;
+    out.inLiftShaft = false;
+    out.cameraAscend = 0;
+    out.courtRingGlow = 0;
+    out.lecternFocus = 0;
+    out.gavelStrike = 0;
+    out.scalesBalance = 0;
+    out.scalesGlow = 0;
+    out.scalesPulsePeak = 0;
+    out.courtMissedRiskGlow = 0;
+    out.settled = false;
+    return out;
+  }
+
+  const t = Math.max(0, Number.isFinite(elapsedSec) ? elapsedSec : 0);
+
+  // Фаза 0 (0.00–1.65 с): плавный выезд договора на 1-м этаже с красными рамками 4 рисков + исчезновение балки
+  const doorsOpen = fgQuintic(t / 0.85);
+  const extendIn = fgQuintic((t - 0.28) / 1.02);
+  const retractOut = fgQuintic((t - 10.12) / 0.96);
+  const contractExtend = fgClamp01(extendIn * (1 - retractOut));
+  const riskOverlayAlpha = fgSmooth((t - 0.72) / 0.65) * (1 - fgSmooth((t - 10.72) / 0.42));
+  const beamFadeOut = fgSmooth((t - 1.35) / 0.68);
+
+  // Фаза 1 (1.65–10.25 с): ступенчатый подъём с остановками (dwell) в центре каждой из 4 камер шахты
+  // Центры камер: Tier1=6.2 (liftY=4.50), Tier2=12.6 (liftY=10.90), Tier3=19.0 (liftY=17.30), Tier4=27.05 (liftY=25.40)
+  const T1_Y = 4.50;
+  const T2_Y = 10.90;
+  const T3_Y = 17.30;
+  const T4_Y = FINANCIAL_LIFT_TOP_Y;
+  let liftWorldOffsetY = 0;
+  if (t <= FINANCIAL_SCENARIO2_LIFT_START_SEC) {
+    liftWorldOffsetY = 0;
+  } else if (t < 2.65) {
+    liftWorldOffsetY = T1_Y * fgQuintic((t - FINANCIAL_SCENARIO2_LIFT_START_SEC) / 1.00);
+  } else if (t < 3.75) {
+    liftWorldOffsetY = T1_Y + ((t - 2.65) / 1.10) * 0.22;
+  } else if (t < 4.75) {
+    liftWorldOffsetY = (T1_Y + 0.22) + (T2_Y - (T1_Y + 0.22)) * fgQuintic((t - 3.75) / 1.00);
+  } else if (t < 5.85) {
+    liftWorldOffsetY = T2_Y + ((t - 4.75) / 1.10) * 0.22;
+  } else if (t < 6.85) {
+    liftWorldOffsetY = (T2_Y + 0.22) + (T3_Y - (T2_Y + 0.22)) * fgQuintic((t - 5.85) / 1.00);
+  } else if (t < 7.95) {
+    liftWorldOffsetY = T3_Y + ((t - 6.85) / 1.10) * 0.22;
+  } else if (t < 9.30) {
+    liftWorldOffsetY = (T3_Y + 0.22) + (T4_Y - (T3_Y + 0.22)) * fgQuintic((t - 7.95) / 1.35);
+  } else {
+    liftWorldOffsetY = T4_Y;
+  }
+  const liftAscendClamped = fgClamp01(liftWorldOffsetY / Math.max(0.01, FINANCIAL_LIFT_TOP_Y));
+
+  let activeShaftTier = 0;
+  if (t >= FINANCIAL_SCENARIO2_LIFT_START_SEC && t < FINANCIAL_SCENARIO2_CUT_SEC) {
+    if (t < 4.10) activeShaftTier = 1;
+    else if (t < 6.20) activeShaftTier = 2;
+    else if (t < 8.30) activeShaftTier = 3;
+    else activeShaftTier = 4;
+  }
+
+  // Боковая консоль с платиновым отчётом SECUDEX (плавный механический выезд из палубы без рывков и поп-ина)
+  const reportIn = fgQuintic((t - 1.48) / 0.95);
+  const reportOut = fgQuintic((t - 10.02) / 0.98);
+  const sideReportReveal = fgClamp01(reportIn * (1 - reportOut));
+
+  // Фиксация первых 3 рисков в платиновый отчёт на остановках этажей 1–3; 4-й риск остаётся НЕТРОНУТЫМ (0)!
+  const riskFixed0 = fgSmooth((t - 2.75) / 0.85);
+  const riskFixed1 = fgSmooth((t - 4.85) / 0.85);
+  const riskFixed2 = fgSmooth((t - 6.95) / 0.85);
+  const riskFixed3 = 0; // Последний риск на 4-м этаже не исправлен, не пересканирован и не передан в отчёт!
+
+  // Полоса сканирования проходит по активному пункту риска 0, 1, 2 (на 4-м этаже НЕ проходит!)
+  let scanBarProgress = 0;
+  let scanBarRiskIndex = -1;
+  if (t >= 2.45 && t <= 3.35) {
+    scanBarProgress = fgClamp01((t - 2.45) / 0.90);
+    scanBarRiskIndex = 0;
+  } else if (t >= 4.55 && t <= 5.45) {
+    scanBarProgress = fgClamp01((t - 4.55) / 0.90);
+    scanBarRiskIndex = 1;
+  } else if (t >= 6.65 && t <= 7.55) {
+    scanBarProgress = fgClamp01((t - 6.65) / 0.90);
+    scanBarRiskIndex = 2;
+  }
+
+  const pulse0 = t > 2.55 && t < 3.85 ? Math.exp(-Math.pow((t - 3.20) / 0.28, 2)) : 0;
+  const pulse1 = t > 4.65 && t < 5.95 ? Math.exp(-Math.pow((t - 5.30) / 0.28, 2)) : 0;
+  const pulse2 = t > 6.75 && t < 8.05 ? Math.exp(-Math.pow((t - 7.40) / 0.28, 2)) : 0;
+  let riskTransferPulse = 0;
+  let riskTransferIndex = -1;
+  if (pulse0 >= pulse1 && pulse0 >= pulse2 && pulse0 > 0.02) {
+    riskTransferPulse = pulse0;
+    riskTransferIndex = 0;
+  } else if (pulse1 >= pulse0 && pulse1 >= pulse2 && pulse1 > 0.02) {
+    riskTransferPulse = pulse1;
+    riskTransferIndex = 1;
+  } else if (pulse2 > 0.02) {
+    riskTransferPulse = pulse2;
+    riskTransferIndex = 2;
+  }
+
+  // Фаза 2 (10.25–11.65 с): остановка платформы, уезд договора внутрь шлюза и герметичное смыкание бронестворок
+  const topDoorsClose = fgQuintic((t - 10.80) / 0.85);
+
+  // Фаза 3–4 (11.35–13.50 с): плавное кинематографичное затухание света → смена на Зал суда → проявление света
+  const fadeOut = fgSmooth((t - 11.35) / 0.90);
+  const fadeIn = fgSmooth((t - 12.55) / 0.95);
+  const cinematicDarkness = fgClamp01(fadeOut * (1 - fadeIn));
+  const lightScale = Math.max(0.04, 1 - cinematicDarkness * 0.96);
+
+  const inCourtroom = t >= FINANCIAL_SCENARIO2_CUT_SEC;
+  const inLiftShaft = !inCourtroom;
+  const cameraAscend = inCourtroom ? 1 : liftAscendClamped * 0.88;
+
+  // Зал суда (проявление после затухания, 12.55–14.40 с)
+  const courtRingGlow = inCourtroom ? fgSmooth((t - 12.55) / 0.95) : 0;
+  const lecternFocus = inCourtroom ? fgSmooth((t - 12.60) / 0.90) : 0;
+  const courtMissedRiskGlow = inCourtroom ? fgSmooth((t - 12.65) / 0.75) : 0;
+
+  const gavelBase = inCourtroom ? fgSmooth((t - 12.85) / 0.75) : 0;
+  const gavelBell = t > 13.05 && t < 14.20
+    ? Math.exp(-Math.pow((t - 13.55) / 0.22, 2)) * 0.28
+    : 0;
+  const gavelStrike = Math.min(1.25, gavelBase * 0.86 + gavelBell);
+
+  const scalesBalance = inCourtroom ? fgQuintic((t - 12.80) / 1.15) : 0;
+  const scalesBaseGlow = inCourtroom ? fgSmooth((t - 12.85) / 0.85) : 0;
+  const scalesBell = t > 13.15 && t < FINANCIAL_SCENARIO2_DURATION_SEC
+    ? Math.exp(-Math.pow((t - 13.75) / 0.22, 2)) * (1 - fgSmooth((t - 14.05) / 0.32))
+    : 0;
+  const scalesPulsePeak = scalesBell * 0.36;
+  const scalesGlow = scalesBaseGlow + scalesPulsePeak;
+
+  out.active = true;
+  out.elapsed = t;
+  out.doorsOpen = doorsOpen;
+  out.contractExtend = contractExtend;
+  out.riskOverlayAlpha = riskOverlayAlpha;
+  out.beamFadeOut = beamFadeOut;
+  out.liftAscend = liftAscendClamped;
+  out.liftWorldOffsetY = liftWorldOffsetY;
+  out.activeShaftTier = activeShaftTier;
+  out.sideReportReveal = sideReportReveal;
+  out.riskFixed0 = riskFixed0;
+  out.riskFixed1 = riskFixed1;
+  out.riskFixed2 = riskFixed2;
+  out.riskFixed3 = riskFixed3;
+  out.riskTransferPulse = riskTransferPulse;
+  out.riskTransferIndex = riskTransferIndex;
+  out.scanBarProgress = scanBarProgress;
+  out.scanBarRiskIndex = scanBarRiskIndex;
+  out.topDoorsClose = topDoorsClose;
+  out.cinematicDarkness = cinematicDarkness;
+  out.lightScale = lightScale;
+  out.inCourtroom = inCourtroom;
+  out.inLiftShaft = inLiftShaft;
+  out.cameraAscend = cameraAscend;
+  out.courtRingGlow = courtRingGlow;
+  out.lecternFocus = lecternFocus;
+  out.gavelStrike = gavelStrike;
+  out.scalesBalance = scalesBalance;
+  out.scalesGlow = scalesGlow;
+  out.scalesPulsePeak = scalesPulsePeak;
+  out.courtMissedRiskGlow = courtMissedRiskGlow;
+  out.settled = t >= FINANCIAL_SCENARIO2_DURATION_SEC;
+
+  return out;
+}
+
+/**
+ * Рассчитывает кинематографичную позу камеры Сценария 2:
+ * - если передан объект scenario2State в фазе лифта (inLiftShaft): синхронно сопровождает
+ *   едущий вверх договор и боковую консоль с платиновым отчётом SECUDEX сквозь 4 этажа;
+ * - после затухания (inCourtroom) или при передаче числа progress=1: ставит камеру в Зал суда 2-го этажа.
+ */
+export function computeFinancialScenario2CameraPose(anchor, stateOrProgress = 1, isMobile = false, out = {}) {
+  const isStateObj = stateOrProgress && typeof stateOrProgress === 'object';
+
+  if (isStateObj && stateOrProgress.inLiftShaft) {
+    const liftY = Number.isFinite(stateOrProgress.liftWorldOffsetY) ? stateOrProgress.liftWorldOffsetY : 0;
+    const focusT = fgQuintic((stateOrProgress.elapsed || 0) / 1.45);
+    const reportShift = (stateOrProgress.sideReportReveal || 0) * (isMobile ? 0.36 : 0.40);
+
+    const startCamX = Number.isFinite(anchor?.camPosX) ? anchor.camPosX : 0;
+    const startCamY = Number.isFinite(anchor?.camPosY) ? anchor.camPosY : 0.35;
+    const startCamZ = Number.isFinite(anchor?.camPosZ) ? anchor.camPosZ : 22.2;
+    const startLookX = Number.isFinite(anchor?.look90X) ? anchor.look90X : 0;
+    const startLookY = Number.isFinite(anchor?.look90Y) ? anchor.look90Y : 0;
+    const startLookZ = Number.isFinite(anchor?.look90Z) ? anchor.look90Z : 0;
+
+    const localCamX = reportShift;
+    const localCamY = liftY + (isMobile ? 2.02 : 1.86);
+    const localCamZ = isMobile ? 6.85 : 5.05;
+
+    const localLookX = reportShift * 0.94;
+    const localLookY = liftY + 1.72;
+    const localLookZ = 0.05;
+
+    financialLocalToWorld(anchor, localCamX, localCamY, localCamZ, out, 'targetCam');
+    financialLocalToWorld(anchor, localLookX, localLookY, localLookZ, out, 'targetLook');
+
+    out.camX = startCamX + (out.targetCamX - startCamX) * focusT;
+    out.camY = startCamY + (out.targetCamY - startCamY) * focusT;
+    out.camZ = startCamZ + (out.targetCamZ - startCamZ) * focusT;
+    out.lookX = startLookX + (out.targetLookX - startLookX) * focusT;
+    out.lookY = startLookY + (out.targetLookY - startLookY) * focusT;
+    out.lookZ = startLookZ + (out.targetLookZ - startLookZ) * focusT;
+    out.floor = 1;
+    out.progress = stateOrProgress.liftAscend || 0;
+    return out;
+  }
+
+  const rawProgress = isStateObj ? (stateOrProgress.inCourtroom ? 1 : (stateOrProgress.cameraAscend || 0)) : stateOrProgress;
+  const p = fgQuintic(rawProgress);
+  const startCamX = Number.isFinite(anchor?.camPosX) ? anchor.camPosX : 0;
+  const startCamY = Number.isFinite(anchor?.camPosY) ? anchor.camPosY : 0.35;
+  const startCamZ = Number.isFinite(anchor?.camPosZ) ? anchor.camPosZ : 22.2;
+  const startLookX = Number.isFinite(anchor?.look90X) ? anchor.look90X : 0;
+  const startLookY = Number.isFinite(anchor?.look90Y) ? anchor.look90Y : 0;
+  const startLookZ = Number.isFinite(anchor?.look90Z) ? anchor.look90Z : 0;
+
+  const localCamX = 0;
+  const localCamY = FINANCIAL_FLOOR2_BASE_Y + (isMobile ? 2.68 : 2.34);
+  const localCamZ = isMobile ? 8.35 : 6.48;
+
+  const localLookX = 0;
+  const localLookY = FINANCIAL_FLOOR2_BASE_Y + (isMobile ? 1.94 : 1.90);
+  const localLookZ = -1.32;
+
+  financialLocalToWorld(anchor, localCamX, localCamY, localCamZ, out, 'targetCam');
+  financialLocalToWorld(anchor, localLookX, localLookY, localLookZ, out, 'targetLook');
+
+  out.camX = startCamX + (out.targetCamX - startCamX) * p;
+  out.camY = startCamY + (out.targetCamY - startCamY) * p;
+  out.camZ = startCamZ + (out.targetCamZ - startCamZ) * p;
+  out.lookX = startLookX + (out.targetLookX - startLookX) * p;
+  out.lookY = startLookY + (out.targetLookY - startLookY) * p;
+  out.lookZ = startLookZ + (out.targetLookZ - startLookZ) * p;
+  out.floor = 2;
+  out.progress = p;
+  return out;
+}
+
+/**
+ * Рассчитывает панорамную позу камеры для осмотра 2-го этажа («Зал судебного заседания»)
+ * над 1-м этажом техно-комнаты «Финансовая гарантия».
+ */
+export function computeFinancialFloor2CameraPose(anchor, isMobile = false, out = {}) {
+  const localCamX = 0;
+  const localCamY = FINANCIAL_FLOOR2_BASE_Y + (isMobile ? 3.55 : 2.92);
+  const localCamZ = isMobile ? 10.6 : 8.85;
+
+  const localLookX = 0;
+  const localLookY = FINANCIAL_FLOOR2_BASE_Y + (isMobile ? 2.02 : 1.98);
+  const localLookZ = -0.95;
+
+  financialLocalToWorld(anchor, localCamX, localCamY, localCamZ, out, 'cam');
+  financialLocalToWorld(anchor, localLookX, localLookY, localLookZ, out, 'look');
+  out.floor = 2;
+  out.floorBaseY = (Number.isFinite(anchor?.squareY) ? anchor.squareY : FINANCIAL_GUARANTEE_FLOOR_Y) + FINANCIAL_FLOOR2_BASE_Y;
+  return out;
+}
+
+/**
+ * Рассчитывает базовую обзорную позу камеры для 1-го этажа «Финансовой гарантии» (возврат с 2-го этажа).
+ */
+export function computeFinancialFloor1CameraPose(anchor, out = {}) {
+  out.camX = Number.isFinite(anchor?.camPosX) ? anchor.camPosX : 0;
+  out.camY = Number.isFinite(anchor?.camPosY) ? anchor.camPosY : 0.35;
+  out.camZ = Number.isFinite(anchor?.camPosZ) ? anchor.camPosZ : 22.2;
+  out.lookX = Number.isFinite(anchor?.look90X) ? anchor.look90X : 0;
+  out.lookY = Number.isFinite(anchor?.look90Y) ? anchor.look90Y : 0;
+  out.lookZ = Number.isFinite(anchor?.look90Z) ? anchor.look90Z : 0;
+  out.floor = 1;
+  return out;
+}
+
+/**
+ * Чистый расчёт статистики времени кадров из кольцевого буфера (средний FPS, среднее, p95, максимум мс).
+ */
+export function computeFramePerfStats(samples, count = samples?.length || 0) {
+  const n = Math.max(0, Math.min(Number.isFinite(count) ? Math.floor(count) : 0, samples?.length || 0));
+  if (n === 0) {
+    return { sampleCount: 0, avgFrameMs: 0, avgFps: 0, p95FrameMs: 0, maxFrameMs: 0 };
+  }
+  const vals = new Array(n);
+  let sum = 0;
+  let maxMs = 0;
+  let valid = 0;
+  for (let i = 0; i < n; i++) {
+    const v = samples[i];
+    if (!Number.isFinite(v) || v <= 0) continue;
+    vals[valid++] = v;
+    sum += v;
+    if (v > maxMs) maxMs = v;
+  }
+  if (valid === 0) {
+    return { sampleCount: 0, avgFrameMs: 0, avgFps: 0, p95FrameMs: 0, maxFrameMs: 0 };
+  }
+  vals.length = valid;
+  vals.sort((a, b) => a - b);
+  const avgFrameMs = sum / valid;
+  const avgFps = avgFrameMs > 0 ? 1000 / avgFrameMs : 0;
+  const p95Idx = Math.min(valid - 1, Math.max(0, Math.ceil(valid * 0.95) - 1));
+  const p95FrameMs = vals[p95Idx];
+  return {
+    sampleCount: valid,
+    avgFrameMs: Math.round(avgFrameMs * 100) / 100,
+    avgFps: Math.round(avgFps * 100) / 100,
+    p95FrameMs: Math.round(p95FrameMs * 100) / 100,
+    maxFrameMs: Math.round(maxMs * 100) / 100,
+  };
+}

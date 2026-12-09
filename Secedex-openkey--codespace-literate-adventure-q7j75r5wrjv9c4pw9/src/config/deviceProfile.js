@@ -4,6 +4,42 @@ export const DEVICE_TIERS = {
   PC: 'pc',
 };
 
+// Трёхуровневая система пресетов качества (старт по умолчанию — medium, без перезагрузки текстур при смене)
+export const QUALITY_PRESETS = Object.freeze({
+  LOW: 'low',
+  MEDIUM: 'medium',
+  HIGH: 'high',
+});
+
+export const LOW_EMERGENCY_RENDER_SCALE = 0.85;
+
+export const QUALITY_PRESET_SPECS = Object.freeze({
+  [QUALITY_PRESETS.LOW]: Object.freeze({
+    id: QUALITY_PRESETS.LOW,
+    label: 'Эко (Low)',
+    maxDpr: 1.0,
+    allowComposer: false,
+    allowShadows: false,
+    particleStep: 2,
+  }),
+  [QUALITY_PRESETS.MEDIUM]: Object.freeze({
+    id: QUALITY_PRESETS.MEDIUM,
+    label: 'Баланс (Medium)',
+    maxDpr: 1.25,
+    allowComposer: false,
+    allowShadows: false,
+    particleStep: 1,
+  }),
+  [QUALITY_PRESETS.HIGH]: Object.freeze({
+    id: QUALITY_PRESETS.HIGH,
+    label: 'Ультра (High)',
+    maxDpr: 1.5,
+    allowComposer: true,
+    allowShadows: false,
+    particleStep: 0,
+  }),
+});
+
 // Разрешение рендера никогда не опускается ниже 1 физического пикселя на CSS-пиксель (нет размытия).
 // FPS добираем ТОЛЬКО количеством частиц и полигонов (geometryDetail / cloudParticleRatio), а не DPR.
 export const MIN_RENDER_DPR = 1;
@@ -132,5 +168,155 @@ export function getDeviceProfile(env = {}) {
         bloomResolutionScale: Math.min(base.bloomResolutionScale, INTEGRATED_GPU_BLOOM_SCALE),
       }
       : {}),
+  };
+}
+
+/**
+ * Выбор стартового пресета качества: по умолчанию ВСЕГДА старт с 'medium' (кроме явного ?preset=).
+ * Учитывает GPU/ядра/память (не только ширину экрана) для ограничения потолка повышения (canUpgradeToHigh).
+ */
+export function selectInitialQualityPreset({
+  forcedPreset = null,
+  isSoftwareGl = false,
+  isIntegratedGpu = false,
+  cores = 8,
+  memoryGb = 8,
+} = {}) {
+  if (forcedPreset && QUALITY_PRESET_SPECS[forcedPreset]) {
+    return {
+      preset: forcedPreset,
+      locked: true,
+      canUpgradeToHigh: forcedPreset === QUALITY_PRESETS.HIGH || (!isSoftwareGl && !isIntegratedGpu),
+    };
+  }
+  const canUpgradeToHigh = !isSoftwareGl && !isIntegratedGpu && cores >= 6 && memoryGb >= 6;
+  return {
+    preset: QUALITY_PRESETS.MEDIUM,
+    locked: false,
+    canUpgradeToHigh,
+  };
+}
+
+/**
+ * Итоговый внутренний pixelRatio для активного пресета качества (CSS-размер холста не меняется):
+ * - high: <= 1.5 (и <= native DPR)
+ * - medium: <= 1.25 (и <= native DPR)
+ * - low: <= 1.0, а при аварийных устойчивых просадках (emergencyScale=true) разрешён 0.85.
+ */
+export function resolveEffectivePixelRatio({
+  devicePixelRatio = 1,
+  preset = QUALITY_PRESETS.MEDIUM,
+  isSoftwareGl = false,
+  isIntegratedGpu = false,
+  emergencyScale = false,
+} = {}) {
+  const spec = QUALITY_PRESET_SPECS[preset] || QUALITY_PRESET_SPECS[QUALITY_PRESETS.MEDIUM];
+  const baseDpr = resolveRenderDpr({
+    devicePixelRatio,
+    maxDpr: spec.maxDpr,
+    minDpr: MIN_RENDER_DPR,
+    isSoftwareGl,
+    isIntegratedGpu,
+  });
+  if (spec.id === QUALITY_PRESETS.LOW) {
+    const capped = Math.min(baseDpr, 1.0);
+    return emergencyScale ? Math.round(capped * LOW_EMERGENCY_RENDER_SCALE * 100) / 100 : capped;
+  }
+  return Math.min(baseDpr, spec.maxDpr);
+}
+
+/**
+ * Устойчивый адаптивный гистерезис качества (low / medium / high):
+ * - Понижение: только при серии подряд тяжёлых окон (downStreak >= downWindowsRequired, avgFrameMs > downThresholdMs)
+ * - Повышение: только после длительной стабильной работы (>= upStableRequiredMs подряд с avgFrameMs < upThresholdMs и без спайков)
+ * - Игнорирует окна прогрева / смены стадий (canSample === false).
+ */
+export function createQualityHysteresisRegulator({
+  initialPreset = QUALITY_PRESETS.MEDIUM,
+  canUpgradeToHigh = true,
+  locked = false,
+  downThresholdMs = 30,
+  emergencyDownThresholdMs = 42,
+  upThresholdMs = 18,
+  upMaxSpikeMs = 28,
+  downWindowsRequired = 3,
+  upStableRequiredMs = 13000,
+} = {}) {
+  let preset = QUALITY_PRESET_SPECS[initialPreset] ? initialPreset : QUALITY_PRESETS.MEDIUM;
+  let emergencyScale = false;
+  let downStreak = 0;
+  let upStableMs = 0;
+
+  return {
+    getState() {
+      return { preset, emergencyScale, downStreak, upStableMs };
+    },
+    setPreset(nextPreset, nextEmergency = false) {
+      if (QUALITY_PRESET_SPECS[nextPreset]) {
+        preset = nextPreset;
+        emergencyScale = preset === QUALITY_PRESETS.LOW ? Boolean(nextEmergency) : false;
+        downStreak = 0;
+        upStableMs = 0;
+      }
+      return { preset, emergencyScale };
+    },
+    evaluateWindow({ avgFrameMs = 16.6, maxFrameMs = 16.6, windowMs = 2000, canSample = true } = {}) {
+      if (locked || !canSample || !Number.isFinite(avgFrameMs) || avgFrameMs <= 0) {
+        return { preset, emergencyScale, changed: false, reason: 'skipped' };
+      }
+
+      const safeWindowMs = Math.max(200, Number.isFinite(windowMs) ? windowMs : 2000);
+      const isSlow = preset === QUALITY_PRESETS.LOW && !emergencyScale
+        ? avgFrameMs > emergencyDownThresholdMs
+        : avgFrameMs > downThresholdMs;
+
+      if (isSlow) {
+        downStreak++;
+        upStableMs = 0;
+        if (downStreak >= downWindowsRequired) {
+          downStreak = 0;
+          if (preset === QUALITY_PRESETS.HIGH) {
+            preset = QUALITY_PRESETS.MEDIUM;
+            emergencyScale = false;
+            return { preset, emergencyScale, changed: true, reason: 'step_down_medium' };
+          }
+          if (preset === QUALITY_PRESETS.MEDIUM) {
+            preset = QUALITY_PRESETS.LOW;
+            emergencyScale = false;
+            return { preset, emergencyScale, changed: true, reason: 'step_down_low' };
+          }
+          if (preset === QUALITY_PRESETS.LOW && !emergencyScale && avgFrameMs > emergencyDownThresholdMs) {
+            emergencyScale = true;
+            return { preset, emergencyScale, changed: true, reason: 'step_down_low_scale' };
+          }
+        }
+        return { preset, emergencyScale, changed: false, reason: 'slow_accumulating' };
+      }
+
+      downStreak = 0;
+      const isSmooth = avgFrameMs < upThresholdMs && maxFrameMs < upMaxSpikeMs;
+      if (isSmooth) {
+        upStableMs += safeWindowMs;
+        if (upStableMs >= upStableRequiredMs) {
+          upStableMs = 0;
+          if (preset === QUALITY_PRESETS.LOW && emergencyScale) {
+            emergencyScale = false;
+            return { preset, emergencyScale, changed: true, reason: 'step_up_low_full_scale' };
+          }
+          if (preset === QUALITY_PRESETS.LOW) {
+            preset = QUALITY_PRESETS.MEDIUM;
+            return { preset, emergencyScale, changed: true, reason: 'step_up_medium' };
+          }
+          if (preset === QUALITY_PRESETS.MEDIUM && canUpgradeToHigh) {
+            preset = QUALITY_PRESETS.HIGH;
+            return { preset, emergencyScale, changed: true, reason: 'step_up_high' };
+          }
+        }
+      } else {
+        upStableMs = 0;
+      }
+
+      return { preset, emergencyScale, changed: false, reason: 'steady' };
+    },
   };
 }

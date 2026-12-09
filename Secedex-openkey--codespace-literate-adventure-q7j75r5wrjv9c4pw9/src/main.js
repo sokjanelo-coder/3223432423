@@ -1,6 +1,17 @@
 import { STAGES, STAGE_DURATIONS } from './config/stages.js';
-import { getDeviceProfile } from './config/deviceProfile.js';
-import { shouldPlayStartupIntro, shouldRunBackgroundWarmup, shouldSampleFpsGuard } from './stages/timelineMath.js';
+import {
+  createQualityHysteresisRegulator,
+  getDeviceProfile,
+  selectInitialQualityPreset,
+} from './config/deviceProfile.js';
+import {
+  shouldPlayStartupIntro,
+  shouldRunBackgroundWarmup,
+  shouldSampleFpsGuard,
+  GUIDE_BOARD_PHASES,
+  FINANCIAL_GUARANTEE_PHASES,
+  getGuideBoardCameraPose,
+} from './stages/timelineMath.js';
 import { createBrushedMetalMaps, createPointSpriteTex } from './core/textures.js';
 import { detectGpuInfo, initSceneRenderer } from './core/renderer.js';
 import { setGeometryDetail } from './core/geometryMerge.js';
@@ -14,13 +25,21 @@ import { createRiskAbsorptionRig } from './scene/riskAbsorption.js';
 import { createPolarRelayRig } from './scene/polarRelay.js';
 import { createRoboMenuRig } from './scene/roboMenuRig.js';
 import { createAssistantRig } from './scene/assistantRig.js';
+import { createRetroTimerRig } from './scene/retroTimerRig.js';
+import { createGuideBoardRig } from './scene/guideBoardRig.js';
+import { createGuideReturnPillarRig } from './scene/guideReturnPillarRig.js';
+import { createFinancialSeedRig } from './scene/financialSeedRig.js';
+import { createFinancialRoomRig } from './scene/financialRoomRig.js';
+import { createFinancialCourtroomRig } from './scene/financialCourtroomRig.js';
 import { createLogoPreludeRig } from './scene/logoPreludeRig.js';
 import { createStageRunner } from './stages/stageRunner.js';
 import { createHudController } from './ui/hudController.js';
 import { createApiKeyController } from './ui/apiKeyController.js';
+import { createAssistantMiniPlateController } from './ui/assistantMiniPlateController.js';
 import { createSceneWarmup, prewarmStartupRoots, waitForGpuIdle } from './core/warmup.js';
 import { createPerfProbe } from './core/perfProbe.js';
 import { createDebugReporter } from './core/debugReporter.js';
+import { createSessionActionLog } from './core/sessionActionLog.js';
 
 const state = {
   stage: STAGES.LOGO_PRELUDE,
@@ -33,7 +52,17 @@ const state = {
   userCameraOverride: false,
   introZoomSettled: false,
   hasPlayedStartupIntro: false,
+  hasVisitedGuideBoard: false,
   preludeSceneVisible: false,
+  guideBoardPhase: GUIDE_BOARD_PHASES.IDLE,
+  guideBoardActive: false,
+  financialGuaranteePhase: FINANCIAL_GUARANTEE_PHASES.IDLE,
+  financialGuaranteeActive: false,
+  financialGuaranteeScenario: null,
+  financialGuaranteeFloor: 1,
+  financialScenario1Active: false,
+  financialScenario2Active: false,
+  sessionLogSummary: '',
 };
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -46,16 +75,31 @@ const debugReporter = createDebugReporter({
 });
 const apiKeyController = createApiKeyController();
 const forcedTier = urlParams.get('tier');
+const forcedPreset = urlParams.get('preset');
 const gpuInfo = detectGpuInfo();
 const isSoftwareGl = gpuInfo.isSoftwareGl;
+const hwCores = navigator.hardwareConcurrency || 8;
+const hwMemGb = navigator.deviceMemory || 8;
 const deviceProfile = getDeviceProfile({
   width: window.innerWidth,
   height: window.innerHeight,
-  cores: navigator.hardwareConcurrency || 8,
-  memoryGb: navigator.deviceMemory || 8,
+  cores: hwCores,
+  memoryGb: hwMemGb,
   coarsePointer: Boolean(window.matchMedia?.('(pointer: coarse)')?.matches),
   forcedTier,
   isIntegratedGpu: gpuInfo.isIntegratedGpu,
+});
+const initialQualityCfg = selectInitialQualityPreset({
+  forcedPreset,
+  isSoftwareGl,
+  isIntegratedGpu: gpuInfo.isIntegratedGpu,
+  cores: hwCores,
+  memoryGb: hwMemGb,
+});
+const qualityRegulator = createQualityHysteresisRegulator({
+  initialPreset: initialQualityCfg.preset,
+  canUpgradeToHigh: initialQualityCfg.canUpgradeToHigh,
+  locked: initialQualityCfg.locked,
 });
 const isMobile = deviceProfile.isMobileLayout;
 debugReporter.report(
@@ -96,8 +140,24 @@ function applyQualityStep(level) {
   }
 }
 
-const { scene, camera, renderer, controls, composer, isUsingComposer, sceneStats, lights, renderFrame, stepDownPerformance, setPreludeBoost } =
-  initSceneRenderer(container, deviceProfile, isSoftwareGl, gpuInfo.isIntegratedGpu, { onQualityStep: applyQualityStep });
+const {
+  scene,
+  camera,
+  renderer,
+  controls,
+  composer,
+  isUsingComposer,
+  sceneStats,
+  lights,
+  renderFrame,
+  stepDownPerformance,
+  applyQualityPreset,
+  getQualityPreset,
+  setPreludeBoost,
+} = initSceneRenderer(container, deviceProfile, isSoftwareGl, gpuInfo.isIntegratedGpu, {
+  onQualityStep: applyQualityStep,
+  initialPreset: initialQualityCfg.preset,
+});
 
 const rawMaxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 // На встроенной графике (Intel UHD + общая DDR4) ограничение анизотропии до 2x снимает узкое место TMU на 4-слойных PBR-картах без размытия кадра
@@ -130,12 +190,48 @@ if (contractRig.disintegrateCloud && contractRig.cloudCount) {
 }
 const riskRig = createRiskAbsorptionRig(scene, maxAnisotropy, isMobile, aiRig.agentSpecs, aiRig.flagshipPos, useLightTextures);
 const polarRelayRig = createPolarRelayRig(scene, camera, aiRig.flagshipPos, aiRig.flagshipSphere.radius, maxAnisotropy, metalTex, metalNormalTex);
+const retroTimerRig = createRetroTimerRig({
+  scene,
+  maxAnisotropy,
+  isMobile,
+  metalTex,
+  metalNormalTex,
+});
 const logoPreludeRig = createLogoPreludeRig(scene, maxAnisotropy, isMobile);
 
 let stageRunner = null;
+let assistantRig = null;
+const sessionActionLog = createSessionActionLog({
+  maxEntries: 28,
+  onRecord: (_entry, formattedLine) => {
+    state.sessionLogSummary = sessionActionLog.getSummary(14);
+    assistantRig?.pushSessionActionContext?.(formattedLine);
+  },
+});
+window.__SECUDEX_SESSION_LOG__ = sessionActionLog;
+
 const hud = createHudController({
   state,
-  onEnterStage: (nextStage, audioKey, options) => stageRunner?.enterStage(nextStage, audioKey, options),
+  onEnterStage: (nextStage, audioKey, options) => {
+    sessionActionLog.record('hud_stage', `Переход к стадии ${nextStage}`);
+    stageRunner?.enterStage(nextStage, audioKey, options);
+  },
+  onTriggerFinancialScenario1: () => {
+    sessionActionLog.record('fg_scenario1', 'Нажата кнопка «Сценарий 1: Защита от убытков»');
+    stageRunner?.triggerFinancialScenario1?.();
+  },
+  onTriggerFinancialScenario2: () => {
+    sessionActionLog.record('fg_scenario2', 'Нажата кнопка «Сценарий 2: Заседание суда» (вертикальный лифт сквозь 4 этажа)');
+    stageRunner?.triggerFinancialScenario2?.();
+  },
+  onSelectFinancialFloor: (floor) => {
+    sessionActionLog.record('fg_floor', floor === 2 ? 'Выбран 2 этаж: Зал суда' : 'Выбран 1 этаж: Финансовая гарантия');
+    stageRunner?.setFinancialFloor?.(floor);
+  },
+  onReturnToGuide: () => {
+    sessionActionLog.record('return_guide', 'Нажата кнопка «Вернуться в путеводитель»');
+    stageRunner?.returnToGuideBoard?.();
+  },
   voicePlayer,
 });
 
@@ -151,10 +247,14 @@ const roboMenuRig = createRoboMenuRig({
   metalNormalTex,
   state,
   voicePlayer,
-  onEnterStage: (nextStage, audioKey, options) => stageRunner?.enterStage(nextStage, audioKey, options),
+  onEnterStage: (nextStage, audioKey, options) => {
+    sessionActionLog.record('panel_stage', `Кнопка 3D-панели: переход к стадии ${nextStage}`);
+    stageRunner?.enterStage(nextStage, audioKey, options);
+  },
   onTogglePause: () => {
     if (state.stage !== STAGES.SCAN) return;
     state.paused = !state.paused;
+    sessionActionLog.record('scan_pause', state.paused ? 'Сканирование поставлено на паузу' : 'Сканирование продолжено');
     hud.syncUI();
   },
   onToggleMute: () => {
@@ -163,6 +263,7 @@ const roboMenuRig = createRoboMenuRig({
     const drawerBtn = document.getElementById('audio-drawer-btn');
     if (muteBtn) muteBtn.textContent = muted ? 'Звук: ВЫКЛ' : 'Звук: ВКЛ';
     if (drawerBtn) drawerBtn.textContent = muted ? 'Озвучка: Выкл' : 'Озвучка: Вкл';
+    sessionActionLog.record('audio_mute', muted ? 'Звук выключен' : 'Звук включён');
   },
   onToggleAudioDrawer: null,
   sfx,
@@ -171,7 +272,7 @@ const roboMenuRig = createRoboMenuRig({
 // Экспортируем ссылку на робо-меню для удобной горячей замены 3D-объекта проектора в runtime
 window.__SECUDEX_ROBO_MENU__ = roboMenuRig;
 
-const assistantRig = createAssistantRig({
+assistantRig = createAssistantRig({
   scene,
   camera,
   domElement: renderer.domElement,
@@ -185,14 +286,104 @@ const assistantRig = createAssistantRig({
   cubeRig,
   roboMenuRig,
   apiKeyController,
+  sessionActionLog,
   state,
   voicePlayer,
   sfx,
 });
+const assistantMiniPlate = createAssistantMiniPlateController({
+  onToggleAssistant: () => {
+    sessionActionLog.record('mini_plate_toggle', 'Нажата круглая мини-пластина управления помощником');
+    assistantRig.toggleFromMiniPlate();
+  },
+  sfx,
+});
+assistantRig.setMiniPlateController(assistantMiniPlate);
 window.__SECUDEX_ASSISTANT__ = assistantRig;
+
+const guideBoardRig = createGuideBoardRig({
+  scene,
+  camera,
+  controls,
+  domElement: renderer.domElement,
+  sfx,
+  maxAnisotropy,
+  metalTex,
+  metalNormalTex,
+  onSelectFinancialGuarantee: () => {
+    sessionActionLog.record('guide_financial', 'На доске-путеводителе выбран раздел «Финансовая гарантия» (влево)');
+    stageRunner?.openFinancialGuarantee?.({ fromGuideButton: true });
+  },
+  onSelectAnalysis: () => {
+    sessionActionLog.record('guide_analysis', 'На доске-путеводителе выбран раздел «Как работает анализ» (вперёд)');
+    stageRunner?.closeGuideBoard?.({ openProjectionPanel: true, fromGuideButton: true });
+  },
+  onSelectLawyerParticipation: () => {
+    sessionActionLog.record('guide_lawyer', 'На доске-путеводителе выбран раздел «Участие юриста» (вправо)');
+    stageRunner?.openLawyerParticipation?.({ fromGuideButton: true });
+  },
+  onClose: () => {
+    sessionActionLog.record('guide_close', 'Закрыта доска-путеводитель');
+    stageRunner?.closeGuideBoard?.({ openProjectionPanel: false, fromGuideButton: false });
+  },
+});
+window.__SECUDEX_GUIDE_BOARD__ = guideBoardRig;
+
+const financialSeedRig = createFinancialSeedRig({
+  scene,
+  metalTex,
+  metalNormalTex,
+  pointSpriteTex,
+  isMobile,
+});
+window.__SECUDEX_FINANCIAL_SEED__ = financialSeedRig;
+
+const financialRoomRig = createFinancialRoomRig({
+  scene,
+  camera,
+  controls,
+  domElement: renderer.domElement,
+  sfx,
+  metalTex,
+  metalNormalTex,
+  maxAnisotropy,
+  isMobile,
+  onReturnToGuide: () => {
+    sessionActionLog.record('beam_return_guide', 'Нажата кнопка «ВЕРНУТЬСЯ НАЗАД» на балке Финансовой гарантии');
+    stageRunner?.returnToGuideBoard?.();
+  },
+});
+window.__SECUDEX_FINANCIAL_ROOM__ = financialRoomRig;
+
+const financialCourtroomRig = createFinancialCourtroomRig({
+  scene,
+  metalTex,
+  metalNormalTex,
+  maxAnisotropy,
+  isMobile,
+});
+window.__SECUDEX_FINANCIAL_COURTROOM__ = financialCourtroomRig;
+
+const guideReturnPillarRig = createGuideReturnPillarRig({
+  scene,
+  camera,
+  controls,
+  domElement: renderer.domElement,
+  sfx,
+  maxAnisotropy,
+  isMobile,
+  metalTex,
+  metalNormalTex,
+  onReturnToGuide: () => {
+    sessionActionLog.record('pillar_return_guide', 'Нажат столб «Вернуться назад» в путеводитель');
+    stageRunner?.returnToGuideBoard?.();
+  },
+});
+window.__SECUDEX_GUIDE_RETURN_PILLAR__ = guideReturnPillarRig;
 
 stageRunner = createStageRunner({
   state,
+  sessionActionLog,
   isMobile,
   isSoftwareGl,
   deviceProfile,
@@ -210,6 +401,12 @@ stageRunner = createStageRunner({
   setPreludeBoost,
   roboMenuRig,
   assistantRig,
+  retroTimerRig,
+  guideBoardRig,
+  guideReturnPillarRig,
+  financialSeedRig,
+  financialRoomRig,
+  financialCourtroomRig,
   sfx,
   voicePlayer,
   hud,
@@ -217,8 +414,25 @@ stageRunner = createStageRunner({
   finalLogoScreen,
 });
 
+window.addEventListener('resize', () => {
+  stageRunner?.syncGuideBoardViewport?.();
+}, { passive: true });
+
 function isInitialIntroLocked() {
   if (state.stage === STAGES.LOGO_PRELUDE) return true;
+  if (
+    state.guideBoardPhase === GUIDE_BOARD_PHASES.STEPPING_BACK ||
+    state.guideBoardPhase === GUIDE_BOARD_PHASES.CLOSING
+  ) {
+    return true;
+  }
+  if (
+    state.financialGuaranteeActive &&
+    state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.SEED_REST &&
+    state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.ROOM_READY
+  ) {
+    return true;
+  }
   return shouldPlayStartupIntro(state.hasPlayedStartupIntro, state.stage) && state.stageTimer < STAGE_DURATIONS.intro;
 }
 controls.addEventListener('start', () => {
@@ -233,11 +447,14 @@ controls.addEventListener('end', () => {
   state.userInteracting = false;
 });
 
-// Поддержка ?autostart=1 / brief / transfer / beam / intro (+ optional &stageTime= / &pageTime= / &tier=)
+// Поддержка ?autostart=1 / brief / transfer / beam / intro / guide / guarantee / guarantee2 / scenario2 / lawyer
+// (+ optional &stageTime= / &pageTime= / &fgTime= / &instant=1 / &tier=)
 const autostartMode = urlParams.get('autostart');
 const forcedStageTime = parseFloat(urlParams.get('stageTime') || '');
 const forcedPageIndex = parseInt(urlParams.get('pageIndex') || '', 10);
 const forcedPageTime = parseFloat(urlParams.get('pageTime') || '');
+const forcedFgTime = parseFloat(urlParams.get('fgTime') || '');
+const instantStart = urlParams.get('instant') === '1';
 if (autostartMode === '1') {
   stageRunner.enterStage(STAGES.SCAN);
 } else if (autostartMode === 'brief') {
@@ -248,6 +465,37 @@ if (autostartMode === '1') {
   stageRunner.enterStage(STAGES.BEAM_ASCENT);
 } else if (autostartMode === 'intro') {
   stageRunner.enterStage(STAGES.INTRO, 'intro', { fromPrelude: true });
+} else if (autostartMode === 'guide') {
+  state.hasPlayedStartupIntro = true;
+  state.introZoomSettled = true;
+  stageRunner.enterStage(STAGES.INTRO, null);
+  stageRunner.startGuideBoardSequence({ instant: instantStart });
+} else if (
+  autostartMode === 'guarantee' ||
+  autostartMode === 'guarantee2' ||
+  autostartMode === 'scenario2' ||
+  autostartMode === 'lawyer'
+) {
+  state.hasPlayedStartupIntro = true;
+  state.introZoomSettled = true;
+  stageRunner.enterStage(STAGES.INTRO, null);
+  const gPose = getGuideBoardCameraPose(isMobile);
+  camera.position.set(gPose.pos[0], gPose.pos[1], gPose.pos[2]);
+  controls.target.set(gPose.look[0], gPose.look[1], gPose.look[2]);
+  camera.lookAt(controls.target);
+  if (autostartMode === 'lawyer') {
+    stageRunner.openLawyerParticipation();
+  } else if (autostartMode === 'scenario2') {
+    stageRunner.openFinancialGuarantee({ startAtFloor: 1, instantReady: true });
+    stageRunner.triggerFinancialScenario2();
+    if (Number.isFinite(forcedFgTime) && forcedFgTime >= 0) {
+      stageRunner.setFinancialScenario2Time(forcedFgTime, true);
+    }
+  } else if (autostartMode === 'guarantee2') {
+    stageRunner.openFinancialGuarantee({ startAtFloor: 2, instantReady: true });
+  } else {
+    stageRunner.openFinancialGuarantee({ startAtFloor: 1, instantReady: instantStart });
+  }
 } else {
   stageRunner.resetVisualsForStage(STAGES.LOGO_PRELUDE);
   controls.enabled = false;
@@ -304,6 +552,54 @@ if (perfProbe.enabled) {
     rawEnterStage(...args);
     perfProbe.markEnterStage(args[0], performance.now() - t0);
   };
+  window.__SECUDEX_PERF__ = {
+    reset: () => perfProbe.resetStats(),
+    snapshot: () => perfProbe.getStats(sceneStats),
+    getState: () => stageRunner.getFinancialScenario2Snapshot(),
+    setScenario2Time: (sec, freeze = true) => stageRunner.setFinancialScenario2Time(sec, freeze),
+    openGuideInstant: () => {
+      if (state.financialGuaranteeActive) stageRunner.exitFinancialGuarantee();
+      state.hasPlayedStartupIntro = true;
+      state.introZoomSettled = true;
+      stageRunner.enterStage(STAGES.INTRO, null);
+      stageRunner.startGuideBoardSequence({ instant: true });
+    },
+    openFloor1Instant: () => {
+      if (state.guideBoardActive) {
+        state.guideBoardActive = false;
+        state.guideBoardPhase = GUIDE_BOARD_PHASES.DONE;
+        guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.DONE);
+      }
+      if (state.financialGuaranteeActive) stageRunner.exitFinancialGuarantee();
+      const gPose = getGuideBoardCameraPose(isMobile);
+      camera.position.set(gPose.pos[0], gPose.pos[1], gPose.pos[2]);
+      controls.target.set(gPose.look[0], gPose.look[1], gPose.look[2]);
+      camera.lookAt(controls.target);
+      stageRunner.openFinancialGuarantee({ startAtFloor: 1, instantReady: true });
+    },
+    triggerScenario2: () => stageRunner.triggerFinancialScenario2(),
+    setQualityPreset: (preset, emergencyScale = false) => {
+      qualityRegulator.setPreset(preset, emergencyScale);
+      return applyQualityPreset(preset, { emergencyScale });
+    },
+    getQualityPreset: () => getQualityPreset(),
+    openMainSceneInstant: () => {
+      if (state.financialGuaranteeActive) stageRunner.exitFinancialGuarantee();
+      if (state.guideBoardActive) stageRunner.closeGuideBoard?.();
+      state.hasPlayedStartupIntro = true;
+      state.introZoomSettled = true;
+      stageRunner.enterStage(STAGES.INTRO, null);
+    },
+    getRenderInfo: () => ({
+      calls: sceneStats.calls,
+      triangles: sceneStats.triangles,
+      dpr: sceneStats.dpr,
+      preset: sceneStats.preset || initialQualityCfg.preset,
+      tierLabel: sceneStats.tierLabel || deviceProfile.label,
+      isSoftwareGl,
+      rendererName: gpuInfo.rendererName || '',
+    }),
+  };
 }
 
 // Звуковой граф собирается сразу на этапе инициализации (без создания AudioContext посреди анимации)
@@ -320,6 +616,13 @@ const startupWarmRoots = [
   cubeRig.cubeGroup,
   aiRig.aiRootGroup,
   roboMenuRig.root,
+  retroTimerRig.root,
+  guideBoardRig.root,
+  guideBoardRig.gantryGroup,
+  guideReturnPillarRig.root,
+  financialSeedRig.root,
+  financialRoomRig.root,
+  financialCourtroomRig.root,
   assistantRig.assistantGroup,
   assistantRig.callGroup,
   assistantRig.dockTransferGroup,
@@ -342,7 +645,11 @@ const startupWarmRoots = [
   ...logoPreludeRig.warmRoots,
 ];
 
-const startupExtraTextures = [...(contractRig.warmupTextures || [])];
+const startupExtraTextures = [
+  ...(contractRig.warmupTextures || []),
+  ...(financialRoomRig.warmupTextures || []),
+  ...(financialCourtroomRig.warmupTextures || []),
+];
 const textureWarmTasks = [];
 const sceneWarmup = createSceneWarmup({
   renderer,
@@ -361,10 +668,26 @@ let fpsFrameCount = 0;
 let fpsWindowStart = lastFrameTime;
 let currentFps = 60;
 let perfPushAccum = 0;
-let lowFpsStreak = 0;
+let qualityWindowStartMs = lastFrameTime;
+let qualityWindowFrames = 0;
+let qualityWindowMaxMs = 0;
+
+// On-demand / idle-троттлинг рендера: при полностью неподвижной сцене (нет движения камеры и активных сценариев >= 4 с)
+// или скрытой/перекрытой вкладке не перерисовываем тяжёлый WebGL-кадр впустую на 60 Гц.
+let lastUserActivityMs = lastFrameTime;
+let lastIdleRenderMs = 0;
+const IDLE_WAIT_MS = 4000;
+const IDLE_RENDER_INTERVAL_MS = 84; // ~12 Гц для мягкого дыхания в простое; 60 Гц мгновенно при любом движении
+const markUserActivity = () => { lastUserActivityMs = performance.now(); };
+window.addEventListener('pointermove', markUserActivity, { passive: true });
+window.addEventListener('pointerdown', markUserActivity, { passive: true });
+window.addEventListener('wheel', markUserActivity, { passive: true });
+window.addEventListener('keydown', markUserActivity, { passive: true });
+window.addEventListener('touchstart', markUserActivity, { passive: true });
+controls.addEventListener('change', markUserActivity);
 
 // Страж FPS не учитывает окна замера, в которые попал прогрев сцены или смена стадии/листа:
-// разовый лаг перехода не должен навсегда снижать качество (обратного повышения качества нет).
+// разовый лаг перехода не переключает пресет; работает двусторонний гистерезис low / medium / high.
 const FPS_GUARD_HOLD_MS = 1000;
 // Если прогрев по какой-то причине не завершился, страж всё равно включается через это время
 const WARMUP_GUARD_MAX_SEC = 24;
@@ -372,42 +695,93 @@ let fpsWindowTainted = false;
 let fpsGuardHoldUntilMs = 0;
 let lastGuardStage = state.stage;
 let lastGuardPage = state.pageIndex;
+let lastGuardFinPhase = state.financialGuaranteePhase;
+
+function isCanvasOccludedOrHidden() {
+  if (document.hidden) return true;
+  if (state.stage === STAGES.LOGO_REVEAL && state.stageTimer > 1.25 && finalLogoScreen) {
+    return true;
+  }
+  return false;
+}
+
+function isSceneIdleForThrottle(nowMs) {
+  if (debugPerfEnabled || isSoftwareGl) return false;
+  if (nowMs - lastUserActivityMs < IDLE_WAIT_MS) return false;
+  if (state.userInteracting) return false;
+  if (state.financialScenario1Active || state.financialScenario2Active) return false;
+  if (state.guideBoardActive && state.guideBoardPhase !== GUIDE_BOARD_PHASES.OPEN) return false;
+  if (
+    state.financialGuaranteeActive &&
+    state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.ROOM_READY &&
+    state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.SEED_REST
+  ) {
+    return false;
+  }
+  if (!state.financialGuaranteeActive && !state.guideBoardActive) {
+    if (state.stage !== STAGES.INTRO || !state.introZoomSettled) return false;
+  }
+  return true;
+}
 
 function runFrame(now) {
   const nowMs = typeof now === 'number' ? now : performance.now();
   const maxDt = isSoftwareGl ? 0.65 : 0.05;
   const rawDtSec = Math.max(0.0001, (nowMs - lastFrameTime) / 1000);
+  const frameMs = rawDtSec * 1000;
   const dt = Math.min(rawDtSec, maxDt);
   lastFrameTime = nowMs;
   const elapsedSec = (nowMs - startTimestamp) * 0.001;
+
+  // Скрытая вкладка или полностью перекрытый финальным экраном холст: не тратим GPU впустую
+  if (isCanvasOccludedOrHidden()) {
+    return;
+  }
+
+  // Idle-троттлинг: в полностью статичном состоянии без движения камеры снижаем частоту тяжёлой перерисовки до ~12 Гц
+  if (isSceneIdleForThrottle(nowMs) && (nowMs - lastIdleRenderMs) < IDLE_RENDER_INTERVAL_MS) {
+    return;
+  }
+  lastIdleRenderMs = nowMs;
 
   if (nowMs < fpsGuardHoldUntilMs || (!sceneWarmup.done && elapsedSec < WARMUP_GUARD_MAX_SEC)) {
     fpsWindowTainted = true;
   }
 
   fpsFrameCount++;
+  qualityWindowFrames++;
+  if (frameMs > qualityWindowMaxMs) qualityWindowMaxMs = frameMs;
+
   const fpsSpan = nowMs - fpsWindowStart;
   if (fpsSpan >= 500) {
     currentFps = (fpsFrameCount * 1000) / fpsSpan;
     fpsFrameCount = 0;
     fpsWindowStart = nowMs;
+  }
 
-    // Автоматический страж производительности: при устойчивой просадке FPS сам облегчает рендер без мерцания
+  // Двусторонний гистерезис качества (low / medium / high) по 2-секундным окнам:
+  // понижение — только после серии устойчивых просадок; повышение — только после >= 13 с стабильной работы
+  const qualitySpan = nowMs - qualityWindowStartMs;
+  if (qualitySpan >= 2000) {
+    const avgWindowFrameMs = qualityWindowFrames > 0 ? qualitySpan / qualityWindowFrames : 16.6;
+    const maxWindowFrameMs = qualityWindowMaxMs;
+    qualityWindowStartMs = nowMs;
+    qualityWindowFrames = 0;
+    qualityWindowMaxMs = 0;
+
     const guardSample = shouldSampleFpsGuard({ elapsedSec, hidden: document.hidden, windowTainted: fpsWindowTainted });
     fpsWindowTainted = false;
-    if (guardSample) {
-      if (currentFps < 34) {
-        lowFpsStreak++;
-        if (lowFpsStreak >= 2) {
-          if (stepDownPerformance(currentFps)) {
-            lowFpsStreak = 0;
-          }
-        }
-      } else {
-        lowFpsStreak = 0;
+    const res = qualityRegulator.evaluateWindow({
+      avgFrameMs: avgWindowFrameMs,
+      maxFrameMs: maxWindowFrameMs,
+      windowMs: qualitySpan,
+      canSample: guardSample && !isSoftwareGl,
+    });
+    if (res.changed) {
+      applyQualityPreset(res.preset, { emergencyScale: res.emergencyScale });
+      if (perfProbe.enabled) {
+        perfProbe.log(`quality hysteresis -> ${res.preset} (emergencyScale=${res.emergencyScale}, reason=${res.reason})`);
       }
-    } else {
-      lowFpsStreak = 0;
     }
   }
 
@@ -419,9 +793,14 @@ function runFrame(now) {
   if (perfProbe.enabled && state.stage !== stageBeforeUpdate) {
     perfProbe.markEnterStage(`${state.stage} [авто]`, performance.now() - updateStartMs);
   }
-  if (state.stage !== lastGuardStage || state.pageIndex !== lastGuardPage) {
+  if (
+    state.stage !== lastGuardStage ||
+    state.pageIndex !== lastGuardPage ||
+    state.financialGuaranteePhase !== lastGuardFinPhase
+  ) {
     lastGuardStage = state.stage;
     lastGuardPage = state.pageIndex;
+    lastGuardFinPhase = state.financialGuaranteePhase;
     fpsGuardHoldUntilMs = nowMs + FPS_GUARD_HOLD_MS;
     fpsWindowTainted = true;
   }

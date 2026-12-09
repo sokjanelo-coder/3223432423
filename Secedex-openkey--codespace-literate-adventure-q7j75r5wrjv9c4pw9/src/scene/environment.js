@@ -1154,22 +1154,9 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   rockerGroup.add(leftEndCap, rightEndCap);
   scalesGroup.add(rockerGroup);
 
-  // Верхнее табло "БАЛАНС ДОГОВОРА" (компактный canvas без mipmap-перегенерации — 0 лагов при наклоне весов)
-  const HEADER_SCALE = 0.625; // 640x160 при логической сетке 1024x256
+  // Карточки чаш весов (компактный canvas без mipmap-перегенерации — 0 лагов при наклоне весов).
+  // Крупная полоса «БАЛАНС ДОГОВОРА» вынесена на переднюю верхнюю балку куба (src/scene/cubeRig.js).
   const PAN_SCALE = 0.5;      // 512x150 при логической сетке 1024x300
-  const headerCanvas = document.createElement('canvas');
-  headerCanvas.width = 640;
-  headerCanvas.height = 160;
-  const headerCtx = headerCanvas.getContext('2d');
-  const headerTex = new THREE.CanvasTexture(headerCanvas);
-  // Динамическое табло весов перерисовывается на переходах стадий и наклоне: без mipmap-перегенерации (0 лагов на Intel UHD)
-  configureDynamicTexture(headerTex, maxAnisotropy, true);
-  const balanceHeaderMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(isMobile ? 2.15 : 2.52, isMobile ? 0.54 : 0.62),
-    new THREE.MeshBasicMaterial({ map: headerTex, transparent: true, depthWrite: false, toneMapped: false, fog: false })
-  );
-  balanceHeaderMesh.position.set(0, 1.02, 0.16);
-  scalesGroup.add(balanceHeaderMesh);
 
   // 2c. Элегантные точёные чаши-тарелки с 3 тонкими силовыми тросами подвеса (3 меша на чашу)
   function buildRefinedPanMeshes(rimMat) {
@@ -1294,9 +1281,8 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
     ctx.closePath();
   }
 
-  const BALANCE_REDRAW_MIN_MS = 140;
-  let lastDrawKey = '';
-  let lastBalanceDrawAt = -Infinity;
+  let lastPanSupPct = -1;
+  let lastPanCliPct = -1;
   function drawPanCard(ctx, tex, title, pct, accentCol, bgCol, borderCol) {
     const w = 1024, h = 300;
     ctx.save();
@@ -1331,66 +1317,26 @@ export function createLogoAndBalanceRig(scene, maxAnisotropy, isMobile = false, 
   }
 
   function redrawBalanceReadouts(supplierPct, clientPct) {
-    const key = `${supplierPct}|${clientPct}`;
-    if (key === lastDrawKey) return;
-    const isMilestone = supplierPct === 50 || supplierPct === 84;
-    const nowMs = performance.now();
-    if (!isMilestone && nowMs - lastBalanceDrawAt < BALANCE_REDRAW_MIN_MS) return;
-    lastDrawKey = key;
-    lastBalanceDrawAt = nowMs;
-
-    const w = 1024, h = 256;
-    headerCtx.save();
-    headerCtx.setTransform(HEADER_SCALE, 0, 0, HEADER_SCALE, 0, 0);
-    headerCtx.clearRect(0, 0, w, h);
-    traceChamferRect(headerCtx, 12, 12, w - 24, h - 24, 24);
-    headerCtx.fillStyle = 'rgba(5, 8, 20, 0.97)';
-    headerCtx.fill();
-    headerCtx.strokeStyle = supplierPct > 55 ? '#f59e0b' : '#38bdf8';
-    headerCtx.lineWidth = 6;
-    headerCtx.stroke();
-
-    headerCtx.textAlign = 'center';
-    headerCtx.textBaseline = 'middle';
-    headerCtx.font = '900 48px "Segoe UI", Arial, sans-serif';
-    headerCtx.fillStyle = '#ffffff';
-    headerCtx.fillText('БАЛАНС ДОГОВОРА', w / 2, 66);
-
-    // Прогресс-бар перевеса ПОСТАВЩИК vs КЛИЕНТ
-    const bx = 56, by = 114, bw = w - 112, bh = 38;
-    const supW = Math.round(bw * (supplierPct / 100));
-    headerCtx.fillStyle = supplierPct > 65 ? '#e11d48' : '#f59e0b';
-    headerCtx.fillRect(bx, by, supW, bh);
-    headerCtx.fillStyle = '#0284c7';
-    headerCtx.fillRect(bx + supW, by, bw - supW, bh);
-    headerCtx.strokeStyle = '#e2e8f0';
-    headerCtx.lineWidth = 3;
-    headerCtx.strokeRect(bx, by, bw, bh);
-
-    headerCtx.font = '900 40px "Segoe UI", Arial, sans-serif';
-    headerCtx.fillStyle = supplierPct > 50 ? '#fde047' : '#bae6fd';
-    headerCtx.fillText(
-      supplierPct > 50 ? `ПЕРЕВЕС К ПОСТАВЩИКУ (${supplierPct}% / ${clientPct}%)` : 'РАВНОВЕСИЕ СТОРОН (50% / 50%)',
-      w / 2,
-      202
-    );
-    headerCtx.restore();
-    headerTex.needsUpdate = true;
+    const sup = Math.min(100, Math.max(0, Math.round(supplierPct)));
+    const cli = Math.min(100, Math.max(0, Math.round(clientPct)));
+    if (sup === lastPanSupPct && cli === lastPanCliPct) return;
+    lastPanSupPct = sup;
+    lastPanCliPct = cli;
 
     drawPanCard(
       supCtx,
       supTex,
       'ПОСТАВЩИК',
-      supplierPct,
-      supplierPct > 65 ? '#fda4af' : '#fde047',
-      supplierPct > 65 ? 'rgba(42, 7, 20, 0.97)' : 'rgba(18, 12, 8, 0.97)',
-      supplierPct > 65 ? '#ff4d6d' : '#f59e0b'
+      sup,
+      sup > 65 ? '#fda4af' : '#fde047',
+      sup > 65 ? 'rgba(42, 7, 20, 0.97)' : 'rgba(18, 12, 8, 0.97)',
+      sup > 65 ? '#ff4d6d' : '#f59e0b'
     );
     drawPanCard(
       cliCtx,
       cliTex,
       'КЛИЕНТ',
-      clientPct,
+      cli,
       '#7dd3fc',
       'rgba(6, 14, 30, 0.97)',
       '#38bdf8'
