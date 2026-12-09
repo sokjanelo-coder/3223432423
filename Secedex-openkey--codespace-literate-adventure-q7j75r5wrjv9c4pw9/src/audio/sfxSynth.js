@@ -226,6 +226,79 @@ export function createSfxSynth(isMutedFn) {
     });
   }
 
+  function playSeedFoldSound() {
+    const c = ensure();
+    if (!c) return;
+    const now = c.currentTime;
+
+    // Мягкий механический импульс сжатия брони и прецизионный щелчок стопорного кольца
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(92, now + 0.42);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    osc.connect(g);
+    routeVoice(g);
+    osc.start(now);
+    osc.stop(now + 0.50);
+
+    playGlassHarmonic(523.25, 0.06, 0.36, 0.055, -0.15);
+    playGlassHarmonic(783.99, 0.22, 0.48, 0.065, 0.15);
+    playGlassHarmonic(1046.5, 0.44, 0.65, 0.060, 0);
+  }
+
+  function playSeedWarmupSound() {
+    const c = ensure();
+    if (!c) return;
+    const now = c.currentTime;
+
+    // Мягкий нарастающий резонанс прогрева капсулы перед развёртыванием техно-комнаты
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(220, now + 1.85);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.55);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.95);
+    osc.connect(g);
+    routeVoice(g);
+    osc.start(now);
+    osc.stop(now + 2.0);
+
+    playGlassHarmonic(440.0, 0.18, 0.85, 0.036, -0.18);
+    playGlassHarmonic(659.25, 0.85, 0.95, 0.042, 0.18);
+  }
+
+  function playRoomTransformSound() {
+    const c = ensure();
+    if (!c) return;
+    const now = c.currentTime;
+
+    // Глубокий индустриальный гидравлико-силовой импульс развёртывания 1-го этажа и запуска тяги лифта
+    const sub = c.createOscillator();
+    const subG = c.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(132, now);
+    sub.frequency.exponentialRampToValueAtTime(64, now + 0.95);
+    sub.frequency.exponentialRampToValueAtTime(88, now + 1.65);
+    subG.gain.setValueAtTime(0.001, now);
+    subG.gain.linearRampToValueAtTime(0.14, now + 0.12);
+    subG.gain.exponentialRampToValueAtTime(0.001, now + 1.85);
+    sub.connect(subG);
+    routeVoice(subG);
+    sub.start(now);
+    sub.stop(now + 1.92);
+
+    playGlassHarmonic(293.66, 0.08, 0.65, 0.052, -0.22);
+    playGlassHarmonic(440.0, 0.34, 0.72, 0.055, 0);
+    playGlassHarmonic(587.33, 0.72, 0.80, 0.058, 0.24);
+    playGlassHarmonic(880.0, 1.35, 0.95, 0.054, 0.28);
+  }
+
   return {
     unlockAudio: ensure,
     prebuild: () => { build(); },
@@ -233,5 +306,8 @@ export function createSfxSynth(isMutedFn) {
     playPageFlipSound,
     playScanSweepSound,
     playDataTransferSound,
+    playSeedFoldSound,
+    playSeedWarmupSound,
+    playRoomTransformSound,
   };
 }

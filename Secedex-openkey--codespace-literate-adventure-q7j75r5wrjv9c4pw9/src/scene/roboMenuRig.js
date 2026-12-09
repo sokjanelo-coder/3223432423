@@ -619,6 +619,8 @@ export function createRoboMenuRig({
   const sourceBtn = createProjectionSourceButton({ chromeMat, maxAnisotropy });
   root.add(sourceBtn.group);
   const deployBtnMesh = sourceBtn.pickMesh;
+  const SOURCE_BTN_BASE_Y = sourceBtn.group.position.y;
+  const SOURCE_BTN_BASE_Z = sourceBtn.group.position.z;
 
   let isDeployed = true;
   let dissolveP = 0; // 0 — панель цела, 1 — рассеяна
@@ -654,7 +656,11 @@ export function createRoboMenuRig({
     }
     sourceBtn.group.visible = mountVisible;
     if (mountVisible) {
-      sourceBtn.group.position.set(0, 0.235 - 0.14 * retract - 0.10 * (1 - mountEase), -0.18 * retract + 2.03 * pierEase);
+      sourceBtn.group.position.set(
+        0,
+        SOURCE_BTN_BASE_Y - 0.14 * retract - 0.10 * (1 - mountEase),
+        -0.18 * retract + SOURCE_BTN_BASE_Z * pierEase
+      );
       sourceBtn.group.scale.setScalar(0.15 + 0.85 * mountEase);
     }
     return pierEase;
@@ -997,6 +1003,7 @@ export function createRoboMenuRig({
   function update(dt, t) {
     const hudAllowed = shouldShowHudOverlays(state.hasPlayedStartupIntro, state.stage, state.stageTimer);
     const hideInPolar = isPolarHiddenStage(state.stage);
+    const blockedByGuide = Boolean(state.guideBoardActive || state.financialGuaranteeActive);
     const targetPier = hideInPolar ? 0.0 : 1.0;
     const pierRate = hideInPolar ? 6.5 : 3.2;
     pierAnim += (targetPier - pierAnim) * (1 - Math.exp(-pierRate * Math.min(dt, 0.1)));
@@ -1005,15 +1012,15 @@ export function createRoboMenuRig({
 
     const pierEase = applyPierTransform(pierAnim);
     if (!root.visible) {
-      if (!hudAllowed || hideInPolar) {
+      if (!hudAllowed || hideInPolar || blockedByGuide) {
         deployAnim = 0;
         holoAnchor.visible = false;
       }
       return;
     }
 
-    // Появление/скрытие по интро и стадиям — прежнее плавное «выдвижение»; закрытие пользователем — растворение песком
-    const targetDeploy = (!hideInPolar && hudAllowed && pierEase > 0.85) ? 1.0 : 0.0;
+    // Пока активна доска-путеводитель, проекция не вызывает панель управления
+    const targetDeploy = (!hideInPolar && !blockedByGuide && hudAllowed && pierEase > 0.85) ? 1.0 : 0.0;
     deployAnim += (targetDeploy - deployAnim) * (1 - Math.exp(-7.5 * dt));
     dissolveP = stepDissolveProgress(dissolveP, dt, isDeployed ? -1 : 1, isDeployed ? 1.0 : 1.4);
     const dissolveEased = easeDissolve(dissolveP);
@@ -1131,7 +1138,13 @@ export function createRoboMenuRig({
     emitterMount,
     setProjectorModule,
     getProjectorModule: () => activeProjectorModule,
-    setDeployed: (val) => { isDeployed = Boolean(val); },
+    setDeployed: (val, { immediate = false } = {}) => {
+      isDeployed = Boolean(val);
+      if (immediate) {
+        dissolveP = isDeployed ? 0 : 1;
+        if (!isDeployed) deployAnim = 0;
+      }
+    },
     getMicDockWorldPosition,
     setAssistantMicState,
     setAssistantMicHandler,

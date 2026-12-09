@@ -9,6 +9,7 @@ node_modules/
 
 # Отладочный лог из браузера (?debug=perf → POST /__debug_log)
 debug.log
+debug.log.*
 
 # Локальные логи и мусор ОС/редактора
 *.log

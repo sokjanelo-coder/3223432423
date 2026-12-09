@@ -2,6 +2,11 @@ import express from 'express';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  buildChangeContextEntry,
+  isDebugPerfQuery,
+  trimDebugLogLines,
+} from './src/core/debugChangeContext.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,9 +33,14 @@ app.get('/health', (_req, res) => {
 // Каждая запись — одна JSON-строка в debug.log; в файле остаются только последние DEBUG_LOG_MAX_LINES строк.
 // ---------------------------------------------------------------------------
 const DEBUG_LOG_FILE = process.env.DEBUG_LOG_FILE || path.join(__dirname, 'debug.log');
+const DEBUG_LOG_STATE_FILE = process.env.DEBUG_LOG_STATE_FILE || `${DEBUG_LOG_FILE}.state.json`;
 const DEBUG_LOG_MAX_LINES = 200;
+const CHANGE_CONTEXT_DEDUPE_MS = 15000;
 // Записи идут строго по очереди, чтобы параллельные запросы не затирали друг друга
 let debugLogQueue = Promise.resolve();
+let pendingPageOpenContextAt = 0;
+let lastPageOpenCaptureAt = 0;
+let pageOpenContextInFlight = false;
 
 function enqueueDebugLog(task) {
   const run = debugLogQueue.then(task);
@@ -67,23 +77,49 @@ async function appendDebugLog(line) {
     if (err.code !== 'ENOENT') throw err;
   }
   lines.push(line);
-  if (lines.length > DEBUG_LOG_MAX_LINES) {
-    let lastSessionLine = null;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].includes('"type":"session-start"')) {
-        lastSessionLine = lines[i];
-        break;
-      }
-    }
-    const tail = lines.slice(-DEBUG_LOG_MAX_LINES);
-    if (lastSessionLine && !tail.includes(lastSessionLine)) {
-      lines = [lastSessionLine, ...lines.slice(-(DEBUG_LOG_MAX_LINES - 1))];
-    } else {
-      lines = tail;
-    }
-  }
+  lines = trimDebugLogLines(lines, DEBUG_LOG_MAX_LINES);
   await fs.writeFile(DEBUG_LOG_FILE, `${lines.join('\n')}\n`);
 }
+
+async function writeChangeContextEntry(trigger, requestUrl = '') {
+  const rawCtx = await buildChangeContextEntry({
+    projectDir: __dirname,
+    stateFilePath: DEBUG_LOG_STATE_FILE,
+    trigger,
+    requestUrl,
+  });
+  await appendDebugLog(JSON.stringify(normalizeDebugEntry(rawCtx)));
+}
+
+// При открытии ссылки с ?debug=perf / ?debug-perf пишем в debug.log контекст изменений ровно до этой проверки
+// (с защитой от спама очереди: не чаще раза в CHANGE_CONTEXT_DEDUPE_MS и без параллельного накопления)
+app.use((req, _res, next) => {
+  const now = Date.now();
+  if (
+    req.method === 'GET' &&
+    (req.path === '/' || req.path === '/index.html') &&
+    isDebugPerfQuery(req.query) &&
+    !pageOpenContextInFlight &&
+    now - lastPageOpenCaptureAt >= CHANGE_CONTEXT_DEDUPE_MS
+  ) {
+    const reqUrl = req.originalUrl || req.url || '/';
+    pageOpenContextInFlight = true;
+    lastPageOpenCaptureAt = now;
+    enqueueDebugLog(async () => {
+      try {
+        await writeChangeContextEntry('page-open', reqUrl);
+        const doneAt = Date.now();
+        pendingPageOpenContextAt = doneAt;
+        lastPageOpenCaptureAt = doneAt;
+      } finally {
+        pageOpenContextInFlight = false;
+      }
+    }).catch((err) => {
+      console.error('Failed to write change-context entry to debug.log:', err);
+    });
+  }
+  next();
+});
 
 // navigator.sendBeacon шлёт строку как text/plain, поэтому тело читается как текст и разбирается вручную
 app.post('/__debug_log', express.text({ type: () => true, limit: '32kb' }), (req, res, next) => {
@@ -97,13 +133,30 @@ app.post('/__debug_log', express.text({ type: () => true, limit: '32kb' }), (req
     res.status(400).json({ error: 'Expected a JSON object' });
     return;
   }
-  enqueueDebugLog(() => appendDebugLog(JSON.stringify(normalizeDebugEntry(raw))))
-    .then(() => res.status(204).end(), next);
+  const entry = normalizeDebugEntry(raw);
+  enqueueDebugLog(async () => {
+    if (entry.type === 'session-start') {
+      const now = Date.now();
+      const hasFreshPageContext =
+        (pendingPageOpenContextAt > 0 && (now - pendingPageOpenContextAt) < CHANGE_CONTEXT_DEDUPE_MS) ||
+        (lastPageOpenCaptureAt > 0 && (now - lastPageOpenCaptureAt) < CHANGE_CONTEXT_DEDUPE_MS);
+      if (hasFreshPageContext) {
+        pendingPageOpenContextAt = 0;
+      } else {
+        lastPageOpenCaptureAt = now;
+        await writeChangeContextEntry('session-start', '');
+      }
+    }
+    await appendDebugLog(JSON.stringify(entry));
+  }).then(() => res.status(204).end(), next);
 });
 
 app.delete('/__debug_log', (_req, res, next) => {
-  enqueueDebugLog(() => fs.rm(DEBUG_LOG_FILE, { force: true }))
-    .then(() => res.status(204).end(), next);
+  enqueueDebugLog(async () => {
+    pendingPageOpenContextAt = 0;
+    lastPageOpenCaptureAt = 0;
+    await fs.rm(DEBUG_LOG_FILE, { force: true });
+  }).then(() => res.status(204).end(), next);
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -123,7 +176,13 @@ app.use((err, _req, res, _next) => {
 
 const server = app.listen(PORT, HOST, () => {
   const url = `http://${HOST}:${PORT}`;
+  const codespaceName = process.env.CODESPACE_NAME;
+  const codespaceDomain = process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN || 'app.github.dev';
+  const debugUrl = codespaceName
+    ? `https://${codespaceName}-${PORT}.${codespaceDomain}/?debug=perf`
+    : `http://localhost:${PORT}/?debug=perf`;
   console.log(`Secudex server listening on ${url}`);
+  console.log(`Debug URL (?debug=perf): ${debugUrl}`);
   console.log(`Debug log file: ${DEBUG_LOG_FILE} (open with ?debug=perf to stream browser telemetry)`);
   enqueueDebugLog(() => appendDebugLog(JSON.stringify(normalizeDebugEntry({
     timestamp: new Date().toISOString(),

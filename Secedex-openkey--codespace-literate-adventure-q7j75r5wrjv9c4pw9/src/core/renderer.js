@@ -1,5 +1,6 @@
-  import * as THREE from 'three';
+import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -12,9 +13,14 @@ import {
   INTEGRATED_GPU_BLOOM_SCALE,
   INTEGRATED_GPU_MAX_DPR,
   MIN_RENDER_DPR,
+  QUALITY_PRESETS,
+  QUALITY_PRESET_SPECS,
+  resolveEffectivePixelRatio,
   resolveRenderDpr,
 } from '../config/deviceProfile.js';
 import { attachSmoothWheelZoom } from './cameraMotion.js';
+
+const STUDIO_HDRI_URL = '/assets/hdri/studio_small_09_1k.hdr';
 
 export function detectGpuInfo() {
   try {
@@ -115,27 +121,36 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
   const camera = new THREE.PerspectiveCamera(isMobile ? 56 : 48, window.innerWidth / Math.max(1, window.innerHeight), 0.35, 380);
   camera.position.set(0, -0.1, isMobile ? 22.8 : 17.6);
 
-  // Стабильные 60 FPS: pixelRatio ограничен профилем устройства (до 1.5 на ПК, до 1.05 на встроенной графике)
-  // и никогда не опускается ниже 1 (иначе картинка мылится). Программный GL рисует ровно в 1x.
+  // Стартовый пресет качества: по умолчанию medium (DPR <= 1.25), high (<= 1.5), low (<= 1.0, аварийно 0.85 без изменения CSS-размера)
+  let activePreset = QUALITY_PRESET_SPECS[options?.initialPreset]
+    ? options.initialPreset
+    : QUALITY_PRESETS.MEDIUM;
+  let activeEmergencyScale = false;
+
   const RENDER_DPR_CAP = isIntegratedGpu
     ? Math.min(deviceProfile?.maxDpr ?? INTEGRATED_GPU_MAX_DPR, INTEGRATED_GPU_MAX_DPR)
     : Math.min(deviceProfile?.maxDpr ?? 1.5, 1.5);
-  const getTargetDpr = () => resolveRenderDpr({
-    devicePixelRatio: window.devicePixelRatio,
-    maxDpr: RENDER_DPR_CAP,
-    minDpr: deviceProfile?.minDpr ?? MIN_RENDER_DPR,
-    isSoftwareGl,
-    isIntegratedGpu,
-  });
+  const getTargetDpr = () => {
+    const eff = resolveEffectivePixelRatio({
+      devicePixelRatio: window.devicePixelRatio,
+      preset: activePreset,
+      isSoftwareGl,
+      isIntegratedGpu,
+      emergencyScale: activeEmergencyScale,
+    });
+    return activePreset === QUALITY_PRESETS.LOW ? eff : Math.min(eff, RENDER_DPR_CAP);
+  };
   let activeDpr = getTargetDpr();
 
   // На встроенной графике, мобильных профилях, ноутбуках и программном GL сразу используем быстрый прямой WebGLRenderer
-  // с аппаратным сглаживанием (antialias: true) и нативным DPR >= 1 — чёткость граней и текста сохраняется без лишних проходов композера.
+  // с аппаратным сглаживанием (antialias: true) — чёткость граней и текста сохраняется без лишних проходов композера.
   const isLaptopOrMobileTier = deviceProfile?.tier === 'laptop' || deviceProfile?.tier === 'mobile';
-  let useComposer = !isSoftwareGl && !isIntegratedGpu && !isLaptopOrMobileTier;
+  const canCreateComposer = !isSoftwareGl && !isIntegratedGpu && !isLaptopOrMobileTier;
+  let useComposer = canCreateComposer && Boolean(QUALITY_PRESET_SPECS[activePreset]?.allowComposer);
+  const presetLabel = QUALITY_PRESET_SPECS[activePreset]?.label || 'Баланс (Medium)';
   const perfModeLabel = isSoftwareGl
-    ? 'Софт-GL (Прямой)'
-    : ((isIntegratedGpu || isLaptopOrMobileTier) ? `${deviceProfile?.label || 'Ноутбук'} • Прямой GL` : (deviceProfile?.label || 'Стандарт'));
+    ? `Софт-GL • ${presetLabel}`
+    : ((isIntegratedGpu || isLaptopOrMobileTier) ? `${deviceProfile?.label || 'Ноутбук'} • ${presetLabel}` : `${deviceProfile?.label || 'ПК'} • ${presetLabel}`);
 
   // Сглаживание краёв включено всегда (в т.ч. на слабых GPU): рёбра кубов, блоков и проекций остаются чёткими
   const renderer = new THREE.WebGLRenderer({
@@ -156,10 +171,51 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
     e.preventDefault();
   }, false);
 
+  let fallbackEnvRt = null;
+  let hdriEnvRt = null;
   try {
+    const pmremFallback = new THREE.PMREMGenerator(renderer);
+    // Мгновенный процедурный fallback на первый кадр, чтобы сцена не была чёрной до загрузки 1K HDRI
     scene.environment = buildStudioSoftboxEnv(renderer);
+    pmremFallback.dispose();
   } catch (err) {
     console.warn('PMREM environment fallback:', err);
+  }
+
+  // Асинхронная загрузка студийной 1K HDRI (Poly Haven studio_small_09_1k.hdr) строго через RGBELoader + PMREMGenerator:
+  // назначается ТОЛЬКО в scene.environment (scene.background остаётся нетронутым космосом!).
+  if (typeof document !== 'undefined') {
+    try {
+      const rgbeLoader = new RGBELoader();
+      rgbeLoader.load(
+        STUDIO_HDRI_URL,
+        (hdrTex) => {
+          try {
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            const pmrem = new THREE.PMREMGenerator(renderer);
+            pmrem.compileEquirectangularShader();
+            const nextRt = pmrem.fromEquirectangular(hdrTex);
+            pmrem.dispose();
+            hdrTex.dispose();
+            const prevEnv = scene.environment;
+            hdriEnvRt = nextRt;
+            scene.environment = nextRt.texture;
+            if (prevEnv && prevEnv !== nextRt.texture) {
+              prevEnv.dispose?.();
+            }
+          } catch (envErr) {
+            hdrTex.dispose?.();
+            console.warn('HDRI PMREM generation fallback:', envErr);
+          }
+        },
+        undefined,
+        (loadErr) => {
+          console.warn('Studio HDRI load fallback:', loadErr?.message || loadErr);
+        }
+      );
+    } catch (err) {
+      console.warn('RGBELoader init fallback:', err);
+    }
   }
 
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -197,12 +253,12 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
   let bloomPass = null;
   let cinemaOpticsPass = null;
   const opticsState = { focus: 16.5, aperture: 0, bloomStrength: 0.14, chromaAmount: 0, anamorphicAmount: 0, preludeBoost: 0 };
-  const sceneStats = { calls: 0, triangles: 0, dpr: activeDpr, tierLabel: perfModeLabel };
+  const sceneStats = { calls: 0, triangles: 0, dpr: activeDpr, tierLabel: perfModeLabel, preset: activePreset };
   const bloomScale = isIntegratedGpu
     ? Math.min(deviceProfile?.bloomResolutionScale ?? INTEGRATED_GPU_BLOOM_SCALE, INTEGRATED_GPU_BLOOM_SCALE)
     : (deviceProfile?.bloomResolutionScale ?? 0.35);
 
-  if (useComposer) {
+  if (canCreateComposer) {
     try {
       const w = Math.max(1, window.innerWidth);
       const h = Math.max(1, window.innerHeight);
@@ -252,30 +308,58 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
     }
   }
 
-  // Адаптивное управление производительностью при просадке FPS.
-  // Разрешение рендера (pixelRatio) здесь НЕ снижается вообще — только отключаются тяжёлые проходы
-  // и через onQualityStep сокращаются частицы и полигоны (см. applyQualityStep в main.js).
+  // Применение пресета качества low / medium / high без перезагрузки текстур и без изменения CSS-размера холста
+  function applyQualityPreset(nextPreset, { emergencyScale = false } = {}) {
+    const spec = QUALITY_PRESET_SPECS[nextPreset];
+    if (!spec) return false;
+    activePreset = spec.id;
+    activeEmergencyScale = spec.id === QUALITY_PRESETS.LOW ? Boolean(emergencyScale) : false;
+    activeDpr = getTargetDpr();
+    useComposer = Boolean(composer && canCreateComposer && spec.allowComposer && !isSoftwareGl && !isIntegratedGpu);
+    if (cinemaOpticsPass) {
+      cinemaOpticsPass.enabled = useComposer && spec.id === QUALITY_PRESETS.HIGH;
+    }
+    renderer.shadowMap.enabled = false;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    renderer.setPixelRatio(activeDpr);
+    renderer.setSize(w, h, false);
+    if (composer && useComposer) {
+      composer.setPixelRatio(activeDpr);
+      composer.setSize(w, h);
+      if (bloomPass) {
+        const bloomW = Math.max(1, Math.floor(w * activeDpr * bloomScale));
+        const bloomH = Math.max(1, Math.floor(h * activeDpr * bloomScale));
+        bloomPass.setSize(bloomW, bloomH);
+      }
+    }
+    sceneStats.dpr = activeDpr;
+    sceneStats.preset = activePreset;
+    const scaleTag = activeEmergencyScale ? ` • ${Math.round(activeDpr * 100)}%` : '';
+    sceneStats.tierLabel = isSoftwareGl
+      ? `Софт-GL • ${spec.label}${scaleTag}`
+      : `${deviceProfile?.label || 'ПК'} • ${spec.label}${scaleTag}`;
+    onQualityStep?.(spec.particleStep);
+    return true;
+  }
+
+  // Адаптивное управление производительностью (обратная совместимость + связь с гистерезисом)
   let qualityLevel = useComposer ? 0 : 2;
 
   function stepDownPerformance(measuredFps) {
     if (qualityLevel === 0 && measuredFps < 34) {
       qualityLevel = 1;
-      if (cinemaOpticsPass) cinemaOpticsPass.enabled = false;
-      sceneStats.tierLabel = 'Авто-Баланс (меньше частиц)';
-      onQualityStep?.(1);
+      applyQualityPreset(QUALITY_PRESETS.MEDIUM);
       return true;
     }
     if (qualityLevel <= 1 && measuredFps < 26) {
       qualityLevel = 2;
-      useComposer = false;
-      sceneStats.tierLabel = 'Авто-Эко (прямой рендер, меньше частиц)';
-      onQualityStep?.(2);
+      applyQualityPreset(QUALITY_PRESETS.LOW);
       return true;
     }
     if (qualityLevel === 2 && measuredFps < 18) {
       qualityLevel = 3;
-      sceneStats.tierLabel = 'Авто-Турбо (минимум частиц)';
-      onQualityStep?.(3);
+      applyQualityPreset(QUALITY_PRESETS.LOW, { emergencyScale: true });
       return true;
     }
     return false;
@@ -348,5 +432,7 @@ export function initSceneRenderer(container, deviceProfile, isSoftwareGl, isInte
     setPreludeBoost,
     renderFrame,
     stepDownPerformance,
+    applyQualityPreset,
+    getQualityPreset: () => ({ preset: activePreset, emergencyScale: activeEmergencyScale, dpr: activeDpr }),
   };
 }

@@ -197,7 +197,48 @@ export function createChamferedPlaneGeometry(width, height, corner = null) {
   return geo;
 }
 
-export function prepareGeometry(geo, matrix = null, colorHex = null) {
+export function applyWorldTriplanarUv(geo, tileSize = 4.2) {
+  if (!geo) return geo;
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  if (!pos || !norm || pos.count === 0) return geo;
+
+  const invTile = 1 / Math.max(0.05, tileSize);
+  const count = pos.count;
+  let uvAttr = geo.getAttribute('uv');
+  const uvArr = (uvAttr && uvAttr.array && uvAttr.array.length === count * 2)
+    ? uvAttr.array
+    : new Float32Array(count * 2);
+
+  for (let i = 0; i < count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i));
+    const ay = Math.abs(norm.getY(i));
+    const az = Math.abs(norm.getZ(i));
+
+    if (ay >= ax && ay >= az) {
+      uvArr[i * 2] = px * invTile;
+      uvArr[i * 2 + 1] = pz * invTile;
+    } else if (ax >= az) {
+      uvArr[i * 2] = pz * invTile;
+      uvArr[i * 2 + 1] = py * invTile;
+    } else {
+      uvArr[i * 2] = px * invTile;
+      uvArr[i * 2 + 1] = py * invTile;
+    }
+  }
+
+  if (!uvAttr || uvAttr.array !== uvArr) {
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  } else {
+    uvAttr.needsUpdate = true;
+  }
+  return geo;
+}
+
+export function prepareGeometry(geo, matrix = null, colorHex = null, options = null) {
   const g = geo.index ? geo.toNonIndexed() : geo.clone();
   if (matrix) {
     g.applyMatrix4(matrix);
@@ -208,7 +249,9 @@ export function prepareGeometry(geo, matrix = null, colorHex = null) {
   if (!g.getAttribute('normal')) {
     g.computeVertexNormals();
   }
-  if (!g.getAttribute('uv') && count > 0) {
+  if (options?.triplanarTileSize && count > 0) {
+    applyWorldTriplanarUv(g, options.triplanarTileSize);
+  } else if (!g.getAttribute('uv') && count > 0) {
     g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
   }
 

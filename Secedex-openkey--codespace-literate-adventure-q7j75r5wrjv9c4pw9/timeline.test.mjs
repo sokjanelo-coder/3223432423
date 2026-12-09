@@ -55,8 +55,52 @@ import {
   ASSISTANT_CLICK_LOOK_DURATION_SEC,
   ASSISTANT_ACTION_BUTTON_GLANCE_SEC,
   isAssistantActionStage,
+  RETRO_TIMER_SCAN_SECONDS,
+  RETRO_TIMER_FLAGSHIP_SECONDS,
+  RETRO_TIMER_WINDUP_SEC,
+  formatRetroTimerClock,
+  shouldShowRetroTimer,
+  computeRetroTimerState,
+  GUIDE_BOARD_PHASES,
+  GUIDE_ASSISTANT_ARRIVE_SEC,
+  isGuideBoardBlockingPlatformUi,
+  getGuideBoardCameraPose,
+  computeGuideBoardTransform,
+  shouldShowGuideReturnPillar,
+  FINANCIAL_GUARANTEE_PHASES,
+  FINANCIAL_GUARANTEE_FLOOR_Y,
+  FINANCIAL_TURN_SEC,
+  FINANCIAL_FLIGHT_END_SEC,
+  FINANCIAL_DESCEND_END_SEC,
+  FINANCIAL_FOLD_END_SEC,
+  FINANCIAL_SEED_WARMUP_SEC,
+  FINANCIAL_WARMUP_END_SEC,
+  FINANCIAL_ROOM_BUILD_SEC,
+  FINANCIAL_ROOM_BUILD_END_SEC,
+  FINANCIAL_FLOOR2_BASE_Y,
+  FINANCIAL_LIFT_TOP_Y,
+  FINANCIAL_SCENARIO1_DOORS_SEC,
+  FINANCIAL_SCENARIO1_DURATION_SEC,
+  FINANCIAL_SCENARIO2_LIFT_SEC,
+  FINANCIAL_SCENARIO2_CUT_SEC,
+  FINANCIAL_SCENARIO2_DURATION_SEC,
+  createSessionActionLog,
+  formatSessionActionLog,
+  computeFinancialGuaranteeSceneAnchor,
+  computeFinancialGuaranteeState,
+  computeFinancialScenario1State,
+  computeFinancialScenario1CameraPose,
+  computeFinancialScenario2State,
+  computeFinancialScenario2CameraPose,
+  computeFinancialFloor1CameraPose,
+  computeFinancialFloor2CameraPose,
   ASSISTANT_SYSTEM_INSTRUCTION_PRESET,
   ASSISTANT_ARRIVAL_GREETINGS,
+  ASSISTANT_SECTION_FINANCIAL_GUARANTEE,
+  ASSISTANT_SECTION_HOW_ANALYSIS_WORKS,
+  ASSISTANT_SECTION_LAWYER_PARTICIPATION,
+  ASSISTANT_GUIDE_SECTIONS,
+  ASSISTANT_DISMISS_TOOL_NAME,
   SECUDEX_VERIFICATION_GUARANTEE_INFO,
   GEMINI_LIVE_DEFAULT_MODEL,
   sanitizeGeminiApiKey,
@@ -64,11 +108,29 @@ import {
   describeAssistantSceneEnvironment,
   buildAssistantSystemInstruction,
   buildAssistantPhantomGreetingPrompt,
+  buildGuideButtonReactionPrompt,
+  buildAssistantResumeDialoguePrompt,
+  buildFinancialScenario1Prompt,
+  buildFinancialScenario2Prompt,
   buildGeminiLiveClientTurnMessage,
   buildGeminiLiveSetupMessage,
   pickRandomArrivalGreeting,
+  isAssistantDismissVoiceCommand,
+  shouldRolloverLiveContext,
+  compressConversationHistory,
 } from './timeline.js';
+import { clampMiniPlatePosition } from './src/ui/assistantMiniPlateController.js';
 import { createDebugReporter } from './src/core/debugReporter.js';
+import {
+  buildChangeContextEntry,
+  diffFileSnapshots,
+  isDebugPerfQuery,
+  parseDiffHunkContexts,
+  parseNumstat,
+  trimDebugLogLines,
+} from './src/core/debugChangeContext.js';
+import os from 'node:os';
+import path from 'node:path';
 import {
   createGeminiLiveClient,
   float32ToPcm16Base64,
@@ -775,7 +837,7 @@ test('assistant deep-space perspective flight and 3D sound-wave mixer math behav
   assert.equal(AUDIO_TRACKS.assistant_greet.url, '/assistant_greet.mp3');
 });
 
-test('assistant performs full 360-degree turn toward stage action and follows/faces user camera', () => {
+test('assistant stays stationary at its base anchor after fly-in while turning head/gaze 360 degrees toward events and camera', () => {
   const camFront = { x: 0, y: 0, z: 16.6 };
   const camBack = { x: 0, y: 2.0, z: -16.6 };
   const intro = computeAssistantStageBehavior({ stage: STAGES.INTRO, cameraPos: camFront });
@@ -787,23 +849,23 @@ test('assistant performs full 360-degree turn toward stage action and follows/fa
   const verdict = computeAssistantStageBehavior({ stage: STAGES.VERDICT, stageTimer: 0.5, cameraPos: camFront });
   const orbitBack = computeAssistantStageBehavior({ stage: STAGES.INTRO, cameraPos: camBack, userCameraOverride: true });
   const faceUserDuringScan = computeAssistantStageBehavior({ stage: STAGES.SCAN, pageIndex: 0, pageTimer: 1.5, cameraPos: camFront, engagingUser: true });
+  const recordingPose = computeAssistantStageBehavior({ stage: STAGES.INTRO, cameraPos: camFront, isRecording: true });
+
+  // Помощник остаётся на стационарной базовой позиции во всех стадиях, при вращении камеры и записи голоса
+  for (const pose of [dropStart, dropEnd, scanLaser, scanAgent, transferEnd, verdict, orbitBack, faceUserDuringScan, recordingPose]) {
+    assert.equal(pose.x, intro.x, 'stationary X anchor does not chase camera or relocate across stages');
+    assert.equal(pose.y, intro.y, 'stationary Y anchor stays fixed in place');
+    assert.equal(pose.z, intro.z, 'stationary Z anchor stays fixed in place');
+  }
 
   assert.ok(dropStart.lookZ < dropEnd.lookZ, 'tracks contract emerging forward from rear tunnel through portal window into cube center');
-  assert.ok(scanLaser.y < intro.y && scanAgent.y < scanLaser.y, 'lowers smoothly from intro -> cube scan -> agent sphere');
   assert.ok(scanLaser.rotY < -1.6, 'turns fully past -90 deg toward the cube center rather than clamping halfway');
   assert.ok(scanAgent.rotX > 0.15, 'pitches downward toward active agent sphere during risk absorption');
-  assert.ok(transferEnd.y > scanLaser.y + 2.5, 'ascends smoothly with threat transfer toward flagship');
-  assert.ok(verdict.y > transferEnd.y && verdict.rotX < -0.05, 'rises to verdict height and gazes up at flagship hologram');
-  assert.ok(orbitBack.z < 0 && orbitBack.x < 0, 'follows camera around to opposite side of platform when user orbits');
-  assert.ok(Math.abs(faceUserDuringScan.rotY - intro.rotY) < 0.35, 'turns completely back toward camera when engaging user mid-stage');
+  assert.ok(verdict.rotX < -0.35, 'gazes upward at flagship verdict hologram from stationary perch');
+  assert.ok(Math.abs(orbitBack.rotY) > 2.0, 'rotates head in place toward camera when user orbits behind platform');
+  assert.ok(Math.abs(faceUserDuringScan.rotY - intro.rotY) < 0.05, 'turns completely back toward camera when engaging user mid-stage');
 
-  // Voice recording pulls assistant noticeably closer toward camera
-  const recordingPose = computeAssistantStageBehavior({ stage: STAGES.INTRO, cameraPos: camFront, isRecording: true });
-  const distIntro = Math.hypot(intro.x - camFront.x, intro.z - camFront.z);
-  const distRec = Math.hypot(recordingPose.x - camFront.x, recordingPose.z - camFront.z);
-  assert.ok(distRec < distIntro - 3.0, 'approaches closer to camera when voice recording is activated');
-
-  // Obstacle fly-around: moving from front-right to back-left arcs outside SECUDEX keepout ellipse
+  // Obstacle fly-around helper still works cleanly when called directly
   const cur = { x: 5.8, y: 2.5, z: 3.8 };
   const opp = { x: -5.8, y: 2.5, z: -3.8 };
   for (let i = 0; i < 40; i++) {
@@ -812,7 +874,7 @@ test('assistant performs full 360-degree turn toward stage action and follows/fa
     assert.ok(ellipNorm >= 0.99, `step ${i} stayed outside central SECUDEX structure (norm=${ellipNorm.toFixed(3)})`);
   }
 
-  // Summoning from an arbitrary back-left camera angle also stays clear of the platform/cube along entire flight
+  // Initial deep-space approach from an arbitrary back-left camera angle stays clear of the platform/cube
   const camRearLeft = { x: -14.5, y: 2.0, z: -11.5 };
   const rearTarget = computeAssistantStageBehavior({ stage: STAGES.INTRO, cameraPos: camRearLeft, userCameraOverride: true });
   for (let s = 0; s <= 20; s++) {
@@ -1053,10 +1115,10 @@ test('assistant phantom greeting on appearance, 10 galactic arrival phrases, ful
 
   const chosen = ASSISTANT_ARRIVAL_GREETINGS[4];
   const phantomPrompt = buildAssistantPhantomGreetingPrompt(chosen, { stage: STAGES.INTRO, threatsExtracted: 0 });
-  assert.ok(phantomPrompt.includes(chosen), 'phantom prompt embeds the exact chosen arrival greeting');
-  assert.match(phantomPrompt, /представься,\s*кто ты/i);
-  assert.match(phantomPrompt, /что ты можешь/i);
-  assert.match(phantomPrompt, /20–60 страниц/);
+  assert.ok(phantomPrompt.includes(chosen), 'phantom prompt embeds the chosen arrival greeting as reference inspiration');
+  assert.match(phantomPrompt, /представься/i);
+  assert.match(phantomPrompt, /можешь объяснить/i);
+  assert.match(phantomPrompt, /не повторяй её механически/i);
 
   const turnMsg = buildGeminiLiveClientTurnMessage(phantomPrompt);
   assert.equal(turnMsg.clientContent.turnComplete, true);
@@ -1356,4 +1418,1588 @@ test('integrated GPU profile keeps native-quality DPR (no blur), disables compos
   assert.equal(tex.magFilter, THREE.LinearFilter);
   assert.equal(tex.anisotropy, 2);
   tex.dispose();
+});
+
+test('debugChangeContext records exact delta right before each ?debug=perf check and pins context before session-start on log trim', async () => {
+  assert.equal(isDebugPerfQuery({ debug: 'perf' }), true);
+  assert.equal(isDebugPerfQuery({ 'debug-perf': '' }), true);
+  assert.equal(isDebugPerfQuery({ debug: 'other' }), false);
+  assert.equal(isDebugPerfQuery({}), false);
+  assert.equal(isDebugPerfQuery(new URLSearchParams('?debug=perf')), true);
+  assert.equal(isDebugPerfQuery(new URLSearchParams('?debug-perf')), true);
+
+  const numstat = parseNumstat('12\t4\tsrc/scene/roboMenuRig.js\n-\t-\tpublic/a.bin\n');
+  assert.deepEqual(numstat['src/scene/roboMenuRig.js'], { added: 12, deleted: 4 });
+  assert.deepEqual(numstat['public/a.bin'], { added: null, deleted: null });
+
+  const hunks = parseDiffHunkContexts([
+    'diff --git a/src/scene/roboMenuRig.js b/src/scene/roboMenuRig.js',
+    '+++ b/src/scene/roboMenuRig.js',
+    '@@ -960,5 +990,8 @@ function update(dt, t) {',
+  ].join('\n'));
+  assert.deepEqual(hunks['src/scene/roboMenuRig.js'], ['function update(dt, t) {']);
+
+  const delta = diffFileSnapshots(
+    { 'a.js': { hash: '111', mtimeMs: 10 }, 'b.js': { hash: '222', mtimeMs: 20 } },
+    { 'a.js': { hash: '111', mtimeMs: 10 }, 'c.js': { hash: '333', mtimeMs: 30 } }
+  );
+  assert.deepEqual(delta, { added: ['c.js'], modified: [], deleted: ['b.js'] });
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'secudex-ctx-'));
+  try {
+    const stateFile = path.join(tmpDir, 'debug.log.state.json');
+    await fs.writeFile(path.join(tmpDir, 'alpha.js'), 'export const a = 1;\n');
+    await fs.writeFile(path.join(tmpDir, 'beta.js'), 'export const b = 2;\n');
+
+    const first = await buildChangeContextEntry({
+      projectDir: tmpDir,
+      stateFilePath: stateFile,
+      trigger: 'page-open',
+      requestUrl: '/?debug=perf',
+      nowIso: '2026-12-03T07:30:00.000Z',
+    });
+    assert.equal(first.type, 'change-context');
+    assert.ok(first.message.includes('url: /?debug=perf'));
+
+    await fs.writeFile(path.join(tmpDir, 'beta.js'), 'export const b = 42;\n');
+    await fs.writeFile(path.join(tmpDir, 'gamma.js'), 'export const c = 3;\n');
+
+    const second = await buildChangeContextEntry({
+      projectDir: tmpDir,
+      stateFilePath: stateFile,
+      trigger: 'page-open',
+      requestUrl: '/?debug=perf',
+      nowIso: '2026-12-03T07:35:00.000Z',
+    });
+    assert.equal(second.type, 'change-context');
+    assert.ok(second.message.includes('2026-12-03T07:30:00.000Z'));
+    assert.ok(second.message.includes('beta.js'));
+    assert.ok(second.message.includes('gamma.js'));
+    assert.ok(!second.message.includes('alpha.js'));
+    assert.ok(second.stack.includes('[mod] beta.js'));
+    assert.ok(second.stack.includes('[add] gamma.js'));
+
+    const third = await buildChangeContextEntry({
+      projectDir: tmpDir,
+      stateFilePath: stateFile,
+      trigger: 'page-open',
+      requestUrl: '/?debug=perf',
+      nowIso: '2026-12-03T07:36:00.000Z',
+    });
+    assert.ok(third.message.includes('новых правок нет'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+
+  const lines = [
+    JSON.stringify({ type: 'server-start', message: 'srv' }),
+    JSON.stringify({ type: 'change-context', message: 'ctx-1' }),
+    JSON.stringify({ type: 'session-start', message: 'ses-1' }),
+    ...Array.from({ length: 12 }, (_, i) => JSON.stringify({ type: 'slow-frame', message: `f-${i}` })),
+  ];
+  const trimmed = trimDebugLogLines(lines, 10);
+  assert.equal(trimmed.length, 10);
+  assert.ok(trimmed[0].includes('"type":"change-context"'));
+  assert.ok(trimmed[1].includes('"type":"session-start"'));
+  assert.ok(trimmed[trimmed.length - 1].includes('f-11'));
+});
+
+test('Block 3.1: balance bar moves from cyber-scales to front upper cube beam with integer-percent cache and generateMipmaps=false', async () => {
+  const THREE = await import('three');
+  const prevDoc = globalThis.document;
+  const grad = { addColorStop() {} };
+  const makeCtx = () => ({
+    save() {}, restore() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {},
+    fill() {}, stroke() {}, setTransform() {}, scale() {},
+    strokeText() {}, fillText() {},
+    measureText: (txt) => ({ width: String(txt).length * 20 }),
+    getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+  });
+  globalThis.document = {
+    createElement(tag) {
+      return tag === 'canvas' ? { width: 256, height: 256, getContext: makeCtx } : {};
+    },
+  };
+
+  try {
+    const { createCubeRig } = await import('./src/scene/cubeRig.js');
+    const { CUBE_HALF } = await import('./src/config/constants.js');
+    const scene = new THREE.Scene();
+    const rig = createCubeRig(scene, 4, null, null, false);
+
+    assert.ok(rig.balanceBarMesh, 'cubeRig creates front upper beam balance bar mesh');
+    assert.equal(rig.balanceBarMesh.name, 'CubeBeamBalanceBar');
+    assert.equal(rig.balanceBarTex.generateMipmaps, false, 'dynamic balance bar disables mipmap regeneration');
+    assert.equal(rig.balanceBarTex.minFilter, THREE.LinearFilter);
+    assert.equal(rig.balanceBarTex.image.width, 1024);
+    assert.equal(rig.balanceBarTex.image.height, 200);
+
+    rig.balanceBarMesh.geometry.computeBoundingBox();
+    const bb = rig.balanceBarMesh.geometry.boundingBox;
+    const center = new THREE.Vector3();
+    bb.getCenter(center);
+    assert.ok(Math.abs(center.y - CUBE_HALF) < 0.12, 'balance bar sits on front upper horizontal beam');
+    assert.ok(center.z > CUBE_HALF + 0.25, 'balance bar sits cleanly in front of the beam without z-fighting');
+    assert.ok((bb.max.x - bb.min.x) > 3.2, 'balance bar is wide and prominent across the upper beam');
+
+    // Strict integer-percentage redraw cache + visibility gated strictly after scales appear
+    assert.equal(rig.balanceBarMesh.visible, false, 'balance bar stays hidden before cyber-scales appear');
+    rig.updateBalanceBar(50, 50, 0.4);
+    assert.equal(rig.balanceBarMesh.visible, false, 'balance bar remains hidden while scales are still materializing');
+    assert.equal(rig.updateBalanceBar(50, 50, 1.0), false, 'unchanged 50/50 does not redraw');
+    assert.equal(rig.balanceBarMesh.visible, true, 'balance bar appears once cyber-scales are deployed');
+    assert.equal(rig.updateBalanceBar(50.2, 49.8, 1.0), false, 'sub-integer change rounding to same percent does not redraw');
+    assert.equal(rig.updateBalanceBar(62, 38, 1.0), true, 'new integer percentage triggers redraw');
+    assert.equal(rig.updateBalanceBar(62, 38, 1.0), false, 'repeated 62/38 is cached');
+    assert.equal(rig.updateBalanceBar(84, 16, 1.0), true, 'final 84/16 triggers redraw');
+    rig.updateBalanceBar(84, 16, 0.0);
+    assert.equal(rig.balanceBarMesh.visible, false, 'balance bar hides again once scales disappear');
+
+    // Red (Supplier) and Green (Client) stripes
+    const cubeSrc = await fs.readFile(new URL('./src/scene/cubeRig.js', import.meta.url), 'utf8');
+    assert.match(cubeSrc, /#ef4444/, 'supplier stripe uses red color');
+    assert.match(cubeSrc, /#22c55e/, 'client stripe uses green color');
+
+    // Scales in environment.js no longer carry the old header banner
+    const envSrc = await fs.readFile(new URL('./src/scene/environment.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(envSrc, /balanceHeaderMesh/, 'old balanceHeaderMesh removed from cyber-scales');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Block 3.3: retro 7-segment timer math and optimized 3-draw-call deck-of-cards rig follow scan, wind-up, and flagship countdowns', async () => {
+  // 1) Pure clock formatting and visibility after INTRO
+  assert.equal(formatRetroTimerClock(7200), '02:00:00');
+  assert.equal(formatRetroTimerClock(3600), '01:00:00');
+  assert.equal(formatRetroTimerClock(3661), '01:01:01');
+  assert.equal(formatRetroTimerClock(0), '00:00:00');
+
+  assert.equal(shouldShowRetroTimer(false, STAGES.LOGO_PRELUDE, 2.0), false);
+  assert.equal(shouldShowRetroTimer(false, STAGES.INTRO, STAGE_DURATIONS.intro - 0.1), false);
+  assert.equal(shouldShowRetroTimer(false, STAGES.INTRO, STAGE_DURATIONS.intro), true);
+  assert.equal(shouldShowRetroTimer(true, STAGES.SCAN, 0.5), true);
+  assert.equal(shouldShowRetroTimer(true, STAGES.BEAM_ASCENT, 0.2), false);
+
+  // 2) Proportional 02:00:00 -> 00:00:00 during SCAN
+  const out = {};
+  const scanStart = computeRetroTimerState({
+    stage: STAGES.SCAN, pageIndex: 0, pageTimer: 0, hasPlayedStartupIntro: true,
+  }, out);
+  assert.equal(scanStart.seconds, RETRO_TIMER_SCAN_SECONDS);
+  assert.equal(formatRetroTimerClock(scanStart.seconds), '02:00:00');
+  assert.equal(scanStart.mode, 'scan');
+
+  const scanMid = computeRetroTimerState({
+    stage: STAGES.SCAN, pageIndex: 2, pageTimer: getPageDuration(2) * 0.5, hasPlayedStartupIntro: true,
+  }, {});
+  assert.ok(scanMid.seconds > 2400 && scanMid.seconds < 4800, 'counts down proportionally across all 5 pages');
+
+  const scanEnd = computeRetroTimerState({
+    stage: STAGES.SCAN,
+    pageIndex: CONTRACT_PAGES.length - 1,
+    pageTimer: getPageDuration(CONTRACT_PAGES.length - 1),
+    hasPlayedStartupIntro: true,
+  }, {});
+  assert.equal(scanEnd.seconds, 0);
+  assert.equal(formatRetroTimerClock(scanEnd.seconds), '00:00:00');
+
+  // 3) Quick wind-up to 01:00:00 on SCAN_PAUSED
+  const pauseStart = computeRetroTimerState({
+    stage: STAGES.SCAN_PAUSED, stageTimer: 0, hasPlayedStartupIntro: true,
+  }, {});
+  const pauseMid = computeRetroTimerState({
+    stage: STAGES.SCAN_PAUSED, stageTimer: RETRO_TIMER_WINDUP_SEC * 0.4, hasPlayedStartupIntro: true,
+  }, {});
+  const pauseDone = computeRetroTimerState({
+    stage: STAGES.SCAN_PAUSED, stageTimer: RETRO_TIMER_WINDUP_SEC + 0.2, hasPlayedStartupIntro: true,
+  }, {});
+  assert.equal(pauseStart.seconds, 0);
+  assert.ok(pauseMid.seconds > 0 && pauseMid.seconds < RETRO_TIMER_FLAGSHIP_SECONDS, 'rapidly winds up toward 01:00:00');
+  assert.equal(pauseDone.seconds, RETRO_TIMER_FLAGSHIP_SECONDS);
+  assert.equal(formatRetroTimerClock(pauseDone.seconds), '01:00:00');
+
+  // 4) Rapid 01:00:00 -> 00:00:00 across TRANSFER -> ANALYSIS -> VERDICT
+  const transferStart = computeRetroTimerState({
+    stage: STAGES.TRANSFER, stageTimer: 0, hasPlayedStartupIntro: true,
+  }, {});
+  const analysisMid = computeRetroTimerState({
+    stage: STAGES.ANALYSIS, stageTimer: STAGE_DURATIONS.analysis * 0.5, hasPlayedStartupIntro: true,
+  }, {});
+  const verdictState = computeRetroTimerState({
+    stage: STAGES.VERDICT, stageTimer: 0.2, hasPlayedStartupIntro: true,
+  }, {});
+  assert.equal(transferStart.seconds, RETRO_TIMER_FLAGSHIP_SECONDS);
+  assert.ok(analysisMid.seconds > 0 && analysisMid.seconds < 1800, 'continues counting down during flagship analysis');
+  assert.equal(verdictState.seconds, 0);
+  assert.equal(formatRetroTimerClock(verdictState.seconds), '00:00:00');
+
+  // 5) Vertical larger 3D rig structure, 512x640 no-mipmap screen, turned toward camera, white labels above clock, 3 draw calls
+  const THREE = await import('three');
+  const prevDoc = globalThis.document;
+  const drawnTexts = [];
+  const makeCtx = () => ({
+    fillStyle: '',
+    strokeStyle: '',
+    font: '',
+    save() {}, restore() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, fill() {},
+    setTransform() {},
+    fillText(txt) { drawnTexts.push({ text: String(txt), fillStyle: this.fillStyle, font: this.font }); },
+  });
+  globalThis.document = {
+    createElement(tag) {
+      return tag === 'canvas' ? { width: 512, height: 640, getContext: makeCtx } : {};
+    },
+  };
+  try {
+    const { createRetroTimerRig } = await import('./src/scene/retroTimerRig.js');
+    const scene = new THREE.Scene();
+    const rig = createRetroTimerRig({ scene, maxAnisotropy: 2, isMobile: false });
+
+    const meshes = [];
+    rig.root.traverse((obj) => { if (obj.isMesh) meshes.push(obj); });
+    assert.equal(meshes.length, 3, '2 merged body meshes + 1 dynamic LED screen mesh = 3 draw calls total');
+    assert.equal(rig.screenTex.image.width, 512);
+    assert.equal(rig.screenTex.image.height, 640);
+    assert.ok(rig.screenTex.image.height > rig.screenTex.image.width, 'timer screen is vertical');
+    assert.equal(rig.screenTex.generateMipmaps, false, 'LED screen skips mipmap regeneration');
+    assert.equal(rig.screenTex.minFilter, THREE.LinearFilter);
+
+    // Large white Russian labels displayed above the 7-segment clock
+    assert.ok(drawnTexts.some((t) => t.text === 'Время сканирования' && t.fillStyle === '#ffffff'));
+    assert.ok(drawnTexts.some((t) => t.text === '2 часа' && t.fillStyle === '#ffffff'));
+    assert.ok(drawnTexts.some((t) => t.text === 'Время анализа' && t.fillStyle === '#ffffff'));
+    assert.ok(drawnTexts.some((t) => t.text === '1 час' && t.fillStyle === '#ffffff'));
+
+    // Hidden during INTRO fly-around
+    rig.update({ visible: false, seconds: 7200, mode: 'standby', colonOn: true }, 0.016, 0.5);
+    assert.equal(rig.root.visible, false);
+
+    // Smoothly deploys left of platform and turned noticeably toward camera once visible
+    const redrawsBefore = rig.getRedrawCount();
+    for (let i = 0; i < 90; i++) {
+      rig.update({ visible: true, seconds: 7200, mode: 'standby', colonOn: true }, 0.03, i * 0.03);
+    }
+    assert.equal(rig.root.visible, true);
+    assert.ok(rig.root.position.x < -5.5, 'positioned cleanly to the left of the platform');
+    assert.ok(rig.root.rotation.y >= 0.35, 'turned noticeably toward the camera');
+    assert.equal(rig.getLastRenderedText(), '02:00:00');
+    assert.equal(rig.getRedrawCount(), redrawsBefore, '0 redraws across 90 frames when displayed time is unchanged');
+
+    rig.update({ visible: true, seconds: 7199, mode: 'scan', colonOn: true }, 0.016, 3.0);
+    assert.equal(rig.getLastRenderedText(), '01:59:59');
+    assert.equal(rig.getRedrawCount(), redrawsBefore + 1, 'redraws immediately when displayed time changes');
+    rig.update({ visible: true, seconds: 7199, mode: 'scan', colonOn: true }, 0.016, 3.02);
+    assert.equal(rig.getRedrawCount(), redrawsBefore + 1, 'caches repeated same-second frames');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Guide Board SECUDEX: camera steps back first, board builds at optimal readable scale with inserted image + analysis hotspot + close X + perched assistant', async () => {
+  // 1) Inserted guide image asset exists in public/assets/guide-board.webp
+  const assetStat = await fs.stat(new URL('./public/assets/guide-board.webp', import.meta.url));
+  assert.ok(assetStat.size > 20000, 'inserted guide-board.webp image asset exists and is non-empty');
+
+  // 2) Camera steps back from platform pose & gates platform UI while active
+  const deskPose = getGuideBoardCameraPose(false);
+  const mobPose = getGuideBoardCameraPose(true);
+  assert.ok(deskPose.pos[2] > deskPose.platformPos[2] + 3.0, 'desktop camera steps back before board builds');
+  assert.ok(mobPose.pos[2] > mobPose.platformPos[2] + 3.0, 'mobile camera steps back before board builds');
+
+  assert.equal(isGuideBoardBlockingPlatformUi(GUIDE_BOARD_PHASES.STEPPING_BACK), true);
+  assert.equal(isGuideBoardBlockingPlatformUi(GUIDE_BOARD_PHASES.BUILDING), true);
+  assert.equal(isGuideBoardBlockingPlatformUi(GUIDE_BOARD_PHASES.OPEN), true);
+  assert.equal(isGuideBoardBlockingPlatformUi(GUIDE_BOARD_PHASES.DONE), false);
+
+  assert.equal(shouldShowAssistantCallButton(true, STAGES.INTRO, 20, STAGE_DURATIONS.intro, true), false, 'call button hidden while guide board is active');
+  assert.equal(shouldShowAssistantCallButton(true, STAGES.INTRO, 20, STAGE_DURATIONS.intro, false), true, 'call button returns once guide board closes');
+  assert.equal(shouldShowRetroTimer(true, STAGES.INTRO, 20, STAGE_DURATIONS.intro, true), false, 'retro timer holds off while guide board is active');
+  assert.equal(shouldShowRetroTimer(true, STAGES.INTRO, 20, STAGE_DURATIONS.intro, false), true, 'retro timer appears once guide board closes');
+
+  // 3) Optimal readable board transform on desktop & mobile + assistant hovering slightly above board
+  const deskTf = computeGuideBoardTransform({
+    camPos: { x: deskPose.pos[0], y: deskPose.pos[1], z: deskPose.pos[2] },
+    lookAt: { x: deskPose.look[0], y: deskPose.look[1], z: deskPose.look[2] },
+    fovDeg: 48,
+    aspect: 16 / 9,
+    isMobile: false,
+  });
+  assert.ok(deskTf.worldH / deskTf.visH > 0.60 && deskTf.worldH / deskTf.visH < 0.74, 'desktop board fills optimal readable height');
+  assert.ok(deskTf.assistantY > deskTf.boardY + deskTf.worldH * 0.5, 'assistant perches above the top edge of the guide board');
+  assert.ok(deskTf.assistantZ < deskTf.boardZ, 'assistant sits slightly behind the guide board so it never overlaps the header logo');
+
+  const mobTf = computeGuideBoardTransform({
+    camPos: { x: mobPose.pos[0], y: mobPose.pos[1], z: mobPose.pos[2] },
+    lookAt: { x: mobPose.look[0], y: mobPose.look[1], z: mobPose.look[2] },
+    fovDeg: 48,
+    aspect: 9 / 19.5,
+    isMobile: true,
+  });
+  assert.ok(mobTf.worldW <= mobTf.visW * 0.90, 'mobile board never overflows screen width');
+  assert.ok(mobTf.assistantY > mobTf.boardY + mobTf.worldH * 0.5, 'mobile assistant perches above top edge');
+  assert.ok(mobTf.assistantZ < mobTf.boardZ, 'mobile assistant sits slightly behind the guide board');
+
+  // 4) 3D Guide Board rig structure: image slot, SECUDEX header, close X button, and ONLY analysis hotspot active
+  const THREE = await import('three');
+  const prevDoc = globalThis.document;
+  const grad = { addColorStop() {} };
+  const makeCtx = () => ({
+    save() {}, restore() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, fill() {}, stroke() {},
+    setTransform() {}, fillText() {}, createLinearGradient: () => grad,
+  });
+  globalThis.document = {
+    createElement(tag) {
+      return tag === 'canvas' ? { width: 256, height: 256, getContext: makeCtx } : {};
+    },
+  };
+  try {
+    const { createGuideBoardRig, DEFAULT_GUIDE_HOTSPOTS } = await import('./src/scene/guideBoardRig.js');
+    const scene = new THREE.Scene();
+    const rig = createGuideBoardRig({ scene, maxAnisotropy: 2 });
+
+    assert.equal(DEFAULT_GUIDE_HOTSPOTS.length, 3, 'financial_guarantee, analysis, and lawyer_participation hotspots are enabled');
+    assert.deepEqual(
+      DEFAULT_GUIDE_HOTSPOTS.map((h) => h.id),
+      ['financial_guarantee', 'analysis', 'lawyer_participation'],
+      'row 01 ("Финансовая гарантия"), row 02 ("Как работает анализ"), and row 03 ("Участие юриста") are clickable'
+    );
+    assert.equal(rig.getOverlayEntries().length, 3);
+    assert.equal(rig.closeBtnMesh.userData.guideBtnId, 'close', 'close X button is wired');
+    assert.ok(rig.imageSlotMesh, 'reusable image slot mesh exists for inserted slide layouts');
+    assert.ok(rig.headerMesh, 'top SECUDEX logo header mesh exists');
+
+    // Board does NOT build during STEPPING_BACK — only after stepping back finishes
+    rig.setAnchorTransform(deskTf, new THREE.Quaternion());
+    rig.setPhase(GUIDE_BOARD_PHASES.STEPPING_BACK);
+    rig.update(0.25, 1.0);
+    assert.equal(rig.root.visible, false, 'board stays hidden while camera is stepping back');
+
+    rig.setPhase(GUIDE_BOARD_PHASES.BUILDING);
+    for (let i = 0; i < 40; i++) rig.update(0.03, 1.0 + i * 0.03);
+    assert.equal(rig.root.visible, true, 'board unfolds smoothly after camera step-back');
+    assert.equal(rig.isOpen(), true, 'board reaches open interactive state');
+
+    rig.setPhase(GUIDE_BOARD_PHASES.CLOSING);
+    for (let i = 0; i < 20; i++) rig.update(0.03, 3.0 + i * 0.03);
+    assert.equal(rig.root.visible, false, 'board hides cleanly when closed');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // 5) Assistant guide_perch mode & manual summon wiring verified in source
+  const assistantSrc = await fs.readFile(new URL('./src/scene/assistantRig.js', import.meta.url), 'utf8');
+  assert.match(assistantSrc, /function enterGuidePerch/, 'assistant supports automatic perch above guide board');
+  assert.match(assistantSrc, /mode === 'guide_perch'/, 'assistant animates hovering over guide board');
+  assert.match(assistantSrc, /triggerGreetingSpeech\(\{ silentNoKeyModal: true \}\)/, 'assistant triggers hidden greeting prompt automatically above guide board');
+  assert.match(assistantSrc, /function leaveGuidePerch/, 'assistant departs when guide board closes so manual summon works later');
+});
+
+test('Guide Board uses real SECUDEX logo asset and Guide Return Pillar stands grounded right of platform with 3D shield and button', async () => {
+  const { LOGO_ASSET_URL } = await import('./src/config/constants.js');
+  const logoStat = await fs.stat(new URL(`./public${LOGO_ASSET_URL}`, import.meta.url));
+  assert.ok(logoStat.size > 10000, 'real SECUDEX logo asset exists in public/assets/aistudio');
+
+  const guideBoardSrc = await fs.readFile(new URL('./src/scene/guideBoardRig.js', import.meta.url), 'utf8');
+  assert.match(guideBoardSrc, /LOGO_ASSET_URL/, 'guide board header uses real LOGO_ASSET_URL');
+  assert.doesNotMatch(guideBoardSrc, /SHIELD_TOP/, 'hand-drawn polygon shield removed from guide board header');
+
+  // Visibility gating for the standing return pillar
+  assert.equal(shouldShowGuideReturnPillar(false, STAGES.LOGO_PRELUDE, 2, STAGE_DURATIONS.intro, false), false, 'pillar hidden during prelude');
+  assert.equal(shouldShowGuideReturnPillar(false, STAGES.INTRO, 1.0, STAGE_DURATIONS.intro, false), false, 'pillar hidden during startup flyaround');
+  assert.equal(shouldShowGuideReturnPillar(true, STAGES.INTRO, 1.0, STAGE_DURATIONS.intro, true), false, 'pillar hidden while guide board is already open');
+  assert.equal(shouldShowGuideReturnPillar(true, STAGES.INTRO, 1.0, STAGE_DURATIONS.intro, false), true, 'pillar visible on platform after guide board closes');
+  assert.equal(shouldShowGuideReturnPillar(true, STAGES.SCAN, 2.0, STAGE_DURATIONS.intro, false), true, 'pillar remains available during platform analysis stages');
+  assert.equal(shouldShowGuideReturnPillar(true, STAGES.BEAM_ASCENT, 1.0, STAGE_DURATIONS.intro, false), false, 'pillar hidden during polar finale');
+
+  const THREE = await import('three');
+  const prevDoc = globalThis.document;
+  const grad = { addColorStop() {} };
+  const makeCtx = () => ({
+    save() {}, restore() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {},
+    setTransform() {}, fillText() {}, createLinearGradient: () => grad,
+  });
+  globalThis.document = {
+    createElement(tag) {
+      return tag === 'canvas' ? { width: 512, height: 420, getContext: makeCtx } : {};
+    },
+  };
+  try {
+    const { createGuideReturnPillarRig, GUIDE_RETURN_PILLAR_FLOOR_Y } = await import('./src/scene/guideReturnPillarRig.js');
+    const scene = new THREE.Scene();
+    const rig = createGuideReturnPillarRig({ scene, maxAnisotropy: 2, isMobile: false });
+
+    assert.ok(rig.root.position.x > 6.0, 'pillar stands to the right of the platform');
+    assert.equal(rig.root.position.y, GUIDE_RETURN_PILLAR_FLOOR_Y, 'pillar root anchored directly on coordinate floor');
+
+    rig.bodyMesh.geometry.computeBoundingBox();
+    const minY = rig.bodyMesh.geometry.boundingBox.min.y;
+    assert.ok(Math.abs(minY) < 0.02, `pillar base rests flush on floor (minY=${minY.toFixed(4)}) without levitating`);
+
+    assert.equal(rig.btnScreenMesh.userData.guideReturnHit, true, 'return button panel is interactive');
+    assert.equal(rig.shieldMesh.userData.guideReturnHit, true, '3D SECUDEX shield emblem is interactive');
+    assert.ok(rig.shieldGroup.position.y > 4.5, 'pillar stands tall with SECUDEX shield mounted at top');
+
+    for (let i = 0; i < 40; i++) rig.update(true, 0.05, i * 0.05);
+    assert.equal(rig.root.visible, true, 'pillar becomes visible when active');
+    assert.equal(rig.root.position.y, GUIDE_RETURN_PILLAR_FLOOR_Y, 'pillar never levitates during update');
+
+    for (let i = 0; i < 40; i++) rig.update(false, 0.05, 2.0 + i * 0.05);
+    assert.equal(rig.root.visible, false, 'pillar hides cleanly when guide board opens');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Side Seed Scenes: Financial Guarantee turns -90° LEFT and Lawyer Participation turns +90° RIGHT in place, assistant lands in square and folds into metallic capsule seed', async () => {
+  const deskPose = getGuideBoardCameraPose(false);
+  const camPos = { x: deskPose.pos[0], y: deskPose.pos[1], z: deskPose.pos[2] };
+  const lookAt = { x: deskPose.look[0], y: deskPose.look[1], z: deskPose.look[2] };
+
+  // 1) Financial Guarantee turns LEFT (-90°, turnSign = -1) while Lawyer Participation turns RIGHT (+90°, turnSign = +1)
+  const leftAnchor = computeFinancialGuaranteeSceneAnchor({
+    camPos,
+    lookAt,
+    floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+    isMobile: false,
+    turnSign: -1,
+    startAssistantPos: { x: 0, y: 3.4, z: 14.0 },
+    startAssistantScale: 0.66,
+  });
+  const rightAnchor = computeFinancialGuaranteeSceneAnchor({
+    camPos,
+    lookAt,
+    floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+    isMobile: false,
+    turnSign: 1,
+    startAssistantPos: { x: 0, y: 3.4, z: 14.0 },
+    startAssistantScale: 0.66,
+  });
+
+  assert.ok(leftAnchor.fwd90X < -0.999 && Math.abs(leftAnchor.fwd90Z) < 1e-6, 'Financial Guarantee turns exact -90° LEFT (-X)');
+  assert.ok(rightAnchor.fwd90X > 0.999 && Math.abs(rightAnchor.fwd90Z) < 1e-6, 'Lawyer Participation turns exact +90° RIGHT (+X)');
+  assert.ok(leftAnchor.squareX < camPos.x, 'Financial Guarantee landing square sits to the left of camera');
+  assert.ok(rightAnchor.squareX > camPos.x, 'Lawyer Participation landing square sits to the right of camera');
+
+  // Verify symmetric opposite bank roll mid-turn
+  const midL = computeFinancialGuaranteeState(FINANCIAL_TURN_SEC * 0.5, leftAnchor, {});
+  const midR = computeFinancialGuaranteeState(FINANCIAL_TURN_SEC * 0.5, rightAnchor, {});
+  assert.ok(midL.bankRoll * midR.bankRoll < 0, 'left and right 90° camera pans bank symmetrically in opposite directions');
+  assert.ok(midL.assistantRotZ * midR.assistantRotZ < 0, 'assistant banks symmetrically in opposite directions on left vs right flight');
+
+  // 2) Full timeline verification for BOTH left (-90°) and right (+90°) anchors
+  for (const anchor of [leftAnchor, rightAnchor]) {
+    const dotHoriz = anchor.fwd0X * anchor.fwd90X + anchor.fwd0Z * anchor.fwd90Z;
+    assert.ok(Math.abs(dotHoriz) < 1e-6, `90-degree turn vectors must be strictly orthogonal (dot=${dotHoriz})`);
+    assert.ok(Math.abs(Math.hypot(anchor.fwd90X, anchor.fwd90Z) - 1) < 1e-6, 'fwd90 is unit length');
+    assert.equal(anchor.squareY, FINANCIAL_GUARANTEE_FLOOR_Y, 'landing square rests directly on coordinate floor');
+
+    const st = {};
+    let maxBank = 0;
+    for (let i = 0; i <= 120; i++) {
+      const t = i * 0.05;
+      computeFinancialGuaranteeState(t, anchor, st);
+      assert.equal(st.camX, anchor.camPosX, 'camera X stays strictly in place');
+      assert.equal(st.camY, anchor.camPosY, 'camera Y stays strictly in place');
+      assert.equal(st.camZ, anchor.camPosZ, 'camera Z stays strictly in place');
+      maxBank = Math.max(maxBank, Math.abs(st.bankRoll));
+    }
+    assert.ok(maxBank > 0.01 && maxBank < 0.04, 'subtle cinematic bank roll occurs mid-pan');
+
+    // Check exact ±90° settled look direction at FINANCIAL_TURN_SEC
+    computeFinancialGuaranteeState(FINANCIAL_TURN_SEC, anchor, st);
+    const lx = st.lookX - st.camX;
+    const lz = st.lookZ - st.camZ;
+    const lLen = Math.hypot(lx, lz);
+    assert.ok(Math.abs(lx / lLen - anchor.fwd90X) < 1e-5, 'camera finishes turned exact ±90° along X');
+    assert.ok(Math.abs(lz / lLen - anchor.fwd90Z) < 1e-5, 'camera finishes turned exact ±90° along Z');
+    assert.ok(Math.abs(st.bankRoll) < 1e-6, 'camera bank roll resolves cleanly to 0 at end of turn');
+
+    // Check arrival above center of square at FINANCIAL_FLIGHT_END_SEC
+    computeFinancialGuaranteeState(FINANCIAL_FLIGHT_END_SEC, anchor, st);
+    assert.ok(Math.abs(st.assistantX - anchor.squareX) < 1e-4, 'assistant arrives dead center X over square');
+    assert.ok(Math.abs(st.assistantZ - anchor.squareZ) < 1e-4, 'assistant arrives dead center Z over square');
+    assert.ok(Math.abs(st.assistantY - anchor.hoverY) < 1e-4, 'assistant hovers cleanly at hoverY before descent');
+    assert.equal(st.assistantVisible, true, 'assistant visible during hover');
+
+    // Check touchdown in square at FINANCIAL_DESCEND_END_SEC
+    computeFinancialGuaranteeState(FINANCIAL_DESCEND_END_SEC, anchor, st);
+    assert.ok(Math.abs(st.assistantY - anchor.landY) < 1e-4, 'assistant descends into square landing height');
+    assert.equal(st.phase, FINANCIAL_GUARANTEE_PHASES.FOLDING, 'enters folding phase right after landing');
+
+    // Check final folded metallic capsule seed state at FINANCIAL_FOLD_END_SEC
+    computeFinancialGuaranteeState(FINANCIAL_FOLD_END_SEC + 0.2, anchor, st);
+    assert.equal(st.phase, FINANCIAL_GUARANTEE_PHASES.SEED_REST, 'settles in SEED_REST phase');
+    assert.equal(st.assistantVisible, false, 'assistant is fully enclosed inside metallic capsule seed');
+    assert.equal(st.seedVisible, true, 'metallic capsule seed is visible at rest');
+    assert.equal(st.petalClose, 1, 'all 4 metallic petals fully closed');
+    assert.equal(st.capLock, 1, 'both chrome polar caps locked shut');
+    assert.equal(st.ringLock, 1, 'equatorial locking ring rotated into detent');
+    assert.equal(st.squareLock, 1, 'landing square corner clamps locked');
+  }
+
+  // 3) Single reused 3D FinancialSeedRig works identically for left (-90°) and right (+90°) anchors (0 duplicate draw calls)
+  const THREE = await import('three');
+  const { createFinancialSeedRig } = await import('./src/scene/financialSeedRig.js');
+  const scene = new THREE.Scene();
+  const rig = createFinancialSeedRig({ scene, isMobile: false });
+  rig.cradleBodyMesh.geometry.computeBoundingBox();
+  const cradleMinY = rig.cradleBodyMesh.geometry.boundingBox.min.y;
+  assert.ok(cradleMinY >= -0.005 && cradleMinY <= 0.01, `landing square cradle rests flush on floor (minY=${cradleMinY.toFixed(4)})`);
+  assert.equal(rig.petalMeshes.length, 4, 'capsule seed has 4 articulated solid metallic hull petals');
+  assert.equal(rig.cornerClampsInst.count, 4, '4 landing square corner clamps batched into 1 InstancedMesh draw call');
+
+  const st = {};
+  for (const anchor of [leftAnchor, rightAnchor]) {
+    rig.setAnchor(anchor);
+    computeFinancialGuaranteeState(FINANCIAL_FOLD_END_SEC + 0.5, anchor, st);
+    rig.update(st, 6.0);
+    assert.equal(rig.root.visible, true, 'financialSeedRig visible during SEED_REST');
+    assert.equal(rig.root.position.x, anchor.squareX, 'reused rig moves seamlessly to target side anchor');
+    assert.equal(rig.seedGroup.visible, true, 'metallic capsule seed visible');
+    assert.ok(Math.abs(rig.lockRingMesh.rotation.x - Math.PI * 0.25) < 1e-4, 'lock ring rotates exact 45° when locked');
+    assert.ok(Math.abs(rig.polarCapLeft.position.x) < 1e-4 && Math.abs(rig.polarCapRight.position.x) < 1e-4, 'polar end-caps flush locked');
+    for (const pm of rig.petalMeshes) {
+      assert.ok(pm.position.length() < 1e-4, 'metallic petals close flush with zero open gap');
+    }
+  }
+
+  rig.hide();
+  assert.equal(rig.root.visible, false, 'financialSeedRig hides cleanly on exit');
+
+  // 4) Wiring verification across guideBoardRig, assistantRig, stageRunner, and main
+  const [guideSrc, assistantSrc, runnerSrc, mainSrc] = await Promise.all([
+    fs.readFile(new URL('./src/scene/guideBoardRig.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/scene/assistantRig.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/stages/stageRunner.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/main.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(guideSrc, /onSelectFinancialGuarantee/, 'guideBoardRig dispatches Financial Guarantee click');
+  assert.match(guideSrc, /onSelectLawyerParticipation/, 'guideBoardRig dispatches Lawyer Participation click');
+  assert.match(assistantSrc, /mode === 'financial_seed'/, 'assistantRig implements financial_seed mode');
+  assert.match(runnerSrc, /openSideSeedScene\(\{\s*turnSign:\s*-1,\s*scenario:\s*'financial_guarantee'/, 'Financial Guarantee turns left (-90°)');
+  assert.match(runnerSrc, /openSideSeedScene\(\{\s*turnSign:\s*1,\s*scenario:\s*'lawyer_participation'/, 'Lawyer Participation turns right (+90°)');
+  assert.match(mainSrc, /onSelectLawyerParticipation/, 'main.js wires Lawyer Participation board button');
+  assert.match(mainSrc, /createFinancialSeedRig/, 'main.js instantiates and prewarms single shared financialSeedRig');
+});
+
+test('Financial Guarantee 1st-floor Techno-Room: exact 2s static-camera capsule warmup -> transforms into Central Thrust Techno-Lift + Rear Block + Right Block with exact 3D SECUDEX Shield', async () => {
+  const deskPose = getGuideBoardCameraPose(false);
+  const camPos = { x: deskPose.pos[0], y: deskPose.pos[1], z: deskPose.pos[2] };
+  const lookAt = { x: deskPose.look[0], y: deskPose.look[1], z: deskPose.look[2] };
+
+  assert.equal(FINANCIAL_SEED_WARMUP_SEC, 2.0, 'capsule warmup pause is strictly 2 seconds');
+  assert.ok(
+    Math.abs(FINANCIAL_WARMUP_END_SEC - (FINANCIAL_FOLD_END_SEC + 2.0)) < 1e-6,
+    'room transformation begins exactly 2s after capsule fold completes'
+  );
+
+  // 1) Wide static framing is set immediately for enableRoomBuild = true (desktop & mobile)
+  const roomAnchor = computeFinancialGuaranteeSceneAnchor({
+    camPos,
+    lookAt,
+    floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+    isMobile: false,
+    turnSign: -1,
+    enableRoomBuild: true,
+    startAssistantPos: { x: 0, y: 3.4, z: 14.0 },
+    startAssistantScale: 0.66,
+  });
+  const seedOnlyAnchor = computeFinancialGuaranteeSceneAnchor({
+    camPos,
+    lookAt,
+    floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+    isMobile: false,
+    turnSign: 1,
+    enableRoomBuild: false,
+  });
+  assert.ok(roomAnchor.stageDist > seedOnlyAnchor.stageDist, 'room scene uses wider camera distance immediately so full structure fits in view');
+  assert.ok(roomAnchor.look90Y > seedOnlyAnchor.look90Y, 'room scene aims higher to frame 1st-floor structure vertically');
+
+  // 2) Camera stays 100% STATIC throughout SEED_WARMUP, ROOM_TRANSFORM, and ROOM_READY
+  const stTurnEnd = computeFinancialGuaranteeState(FINANCIAL_TURN_SEC, roomAnchor, {});
+  const st = {};
+  for (let t = FINANCIAL_FOLD_END_SEC; t <= FINANCIAL_ROOM_BUILD_END_SEC + 1.0; t += 0.15) {
+    computeFinancialGuaranteeState(t, roomAnchor, st);
+    assert.equal(st.camX, roomAnchor.camPosX, 'camera X stays strictly static during warmup & transform');
+    assert.equal(st.camY, roomAnchor.camPosY, 'camera Y stays strictly static during warmup & transform');
+    assert.equal(st.camZ, roomAnchor.camPosZ, 'camera Z stays strictly static during warmup & transform');
+    assert.ok(Math.abs(st.lookX - stTurnEnd.lookX) < 1e-6, 'camera lookX stays strictly static after turn');
+    assert.ok(Math.abs(st.lookY - stTurnEnd.lookY) < 1e-6, 'camera lookY stays strictly static after turn');
+    assert.ok(Math.abs(st.lookZ - stTurnEnd.lookZ) < 1e-6, 'camera lookZ stays strictly static after turn');
+    assert.ok(Math.abs(st.bankRoll) < 1e-6, 'camera bankRoll stays strictly 0 during warmup & transform');
+  }
+
+  // 3) Verify exact phase transitions: SEED_WARMUP -> ROOM_TRANSFORM -> ROOM_READY
+  const stWarmMid = computeFinancialGuaranteeState(FINANCIAL_FOLD_END_SEC + 1.0, roomAnchor, {});
+  assert.equal(stWarmMid.phase, FINANCIAL_GUARANTEE_PHASES.SEED_WARMUP, '1s after fold is in SEED_WARMUP');
+  assert.ok(stWarmMid.warmupProgress > 0.45 && stWarmMid.warmupProgress < 0.55, 'warmupProgress tracks 2s interval');
+  assert.equal(stWarmMid.roomBuildProgress, 0, 'room has not started building during 2s warmup');
+  assert.equal(stWarmMid.seedVisible, true, 'capsule remains visible during warmup');
+  assert.ok(stWarmMid.blueprintReveal > 0.1, 'floor blueprint contour illuminates during warmup');
+
+  const stBuildMid = computeFinancialGuaranteeState(FINANCIAL_WARMUP_END_SEC + FINANCIAL_ROOM_BUILD_SEC * 0.55, roomAnchor, {});
+  assert.equal(stBuildMid.phase, FINANCIAL_GUARANTEE_PHASES.ROOM_TRANSFORM, 'mid-build is in ROOM_TRANSFORM');
+  assert.ok(stBuildMid.centralBuild > 0.8, 'central lift bay unfolds first');
+  assert.ok(stBuildMid.liftBuild > 0.4, 'techno-lift carriage unfolds onto shaft rails');
+  assert.ok(stBuildMid.rearBuild > 0.2, 'rear block begins unfolding behind central bay');
+  assert.ok(stBuildMid.rightBuild > 0.05, 'right block begins unfolding to the right');
+
+  const stReady = computeFinancialGuaranteeState(FINANCIAL_ROOM_BUILD_END_SEC + 0.5, roomAnchor, {});
+  assert.equal(stReady.phase, FINANCIAL_GUARANTEE_PHASES.ROOM_READY, 'settles cleanly in ROOM_READY');
+  assert.equal(stReady.centralBuild, 1, 'central lift bay 100% assembled');
+  assert.equal(stReady.liftBuild, 1, 'techno-lift carriage 100% assembled');
+  assert.equal(stReady.rearBuild, 1, 'rear block 100% assembled');
+  assert.equal(stReady.rightBuild, 1, 'right block 100% assembled');
+  assert.equal(stReady.shieldReveal, 1, '3D SECUDEX shield 100% revealed in right block');
+  assert.equal(stReady.liftThrust, 1, 'central techno-lift active thrust engaged at 100%');
+  assert.equal(stReady.seedVisible, false, 'capsule seed cleanly integrated into floor deck');
+  assert.equal(stReady.blueprintReveal, 0, 'temporary blueprint plane fades to 0 overdraw at rest');
+
+  // 4) Verify 3D FinancialRoomRig geometry grounding, spatial placement, and zero-allocation updates
+  const THREE = await import('three');
+  const { createFinancialRoomRig } = await import('./src/scene/financialRoomRig.js');
+  const scene = new THREE.Scene();
+  const roomRig = createFinancialRoomRig({ scene, isMobile: false });
+  roomRig.setAnchor(roomAnchor);
+
+  for (const [label, mesh] of [
+    ['central bay', roomRig.centralDarkMesh],
+    ['rear block', roomRig.rearDarkMesh],
+    ['right block', roomRig.rightDarkMesh],
+  ]) {
+    mesh.geometry.computeBoundingBox();
+    const bb = mesh.geometry.boundingBox;
+    assert.ok(bb.min.y >= -0.005 && bb.min.y <= 0.01, `${label} rests strictly flush on floor (minY=${bb.min.y.toFixed(4)})`);
+  }
+
+  // Verify rear block is behind central bay (-Z) and right block + wall-mounted wide teardrop S-shield are on the right (+X)
+  roomRig.rearDarkMesh.geometry.computeBoundingBox();
+  roomRig.rightDarkMesh.geometry.computeBoundingBox();
+  assert.ok(roomRig.rearDarkMesh.geometry.boundingBox.max.z < -1.5, 'rear block sits behind central lift bay (-Z)');
+  assert.ok(roomRig.rightDarkMesh.geometry.boundingBox.min.x > 1.7, 'right block sits to the right of central lift bay (+X)');
+  assert.ok(roomRig.shieldContainer.position.x > 2.5, '3D SECUDEX S-shield mounted inside right block (+X)');
+  assert.ok(roomRig.shieldContainer.position.z < -1.1, '3D SECUDEX S-shield is mounted flat on the far rear wall of the right block (not floating in mid-air)');
+  assert.ok(roomRig.shieldContainer.position.y > 1.2 && roomRig.shieldContainer.position.y < 2.4, '3D SECUDEX S-shield mounted at center height on right back wall');
+  assert.ok(roomRig.shieldMesh.geometry.getAttribute('color'), '3D SECUDEX S-shield preserves metallic vertex-color shading');
+  roomRig.shieldMesh.geometry.computeBoundingBox();
+  const sbb = roomRig.shieldMesh.geometry.boundingBox;
+  const shieldRatio = (sbb.max.x - sbb.min.x) / (sbb.max.y - sbb.min.y);
+  assert.ok(shieldRatio > 0.85 && shieldRatio < 1.05, `wide teardrop S-shield keeps slightly wider teardrop proportions (w/h=${shieldRatio.toFixed(3)})`);
+  assert.ok(roomRig.shieldMesh.material.metalness >= 0.9, '3D SECUDEX S-shield has high metallic finish');
+  assert.ok(roomRig.shieldMesh.material.emissiveIntensity <= 0.08, '3D SECUDEX S-shield is wall-mounted without bright neon self-glow');
+  assert.equal(roomRig.armorNormalTex, null, 'room uses clean architectural graphite without heavy cassette normal map');
+  assert.equal(roomRig.armorOrmTex, null, 'room uses clean architectural graphite without heavy cassette ORM map');
+
+  roomRig.update(stReady, 12.0);
+  const posAt12 = roomRig.shieldContainer.position.clone();
+  roomRig.update(stReady, 14.5);
+  assert.ok(roomRig.shieldContainer.position.distanceTo(posAt12) < 1e-6, 'wall-mounted S-shield stays stationary (does not float or bob)');
+  assert.equal(roomRig.shieldContainer.rotation.y, 0, 'wall-mounted S-shield does not spin on the wall');
+  assert.equal(roomRig.root.visible, true, 'financialRoomRig visible in ROOM_READY');
+  assert.equal(roomRig.centralGroup.visible, true, 'central lift bay visible');
+  assert.equal(roomRig.liftCarriageGroup.visible, true, 'techno-lift carriage visible');
+  assert.equal(roomRig.thrustPlumeMesh.visible, true, 'active thrust plumes visible under techno-lift');
+  assert.equal(roomRig.rearBlockGroup.visible, true, 'rear block visible');
+  assert.equal(roomRig.rightBlockGroup.visible, true, 'right block visible');
+  assert.equal(roomRig.shieldContainer.visible, true, '3D SECUDEX shield visible');
+  assert.equal(roomRig.blueprintMesh.visible, false, 'blueprint floor plane hidden at rest (0 overdraw)');
+
+  roomRig.hide();
+  assert.equal(roomRig.root.visible, false, 'financialRoomRig hides cleanly on exit');
+
+  // 5) Verify wiring in stageRunner.js and main.js (only financial_guarantee triggers room build, prewarmed at startup)
+  const [runnerSrc, mainSrc] = await Promise.all([
+    fs.readFile(new URL('./src/stages/stageRunner.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/main.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(runnerSrc, /enableRoomBuild\s*=\s*scenario\s*===\s*'financial_guarantee'/, 'only Financial Guarantee enables 1st-floor room transform');
+  assert.match(runnerSrc, /financialRoomRig\?\.update\?\./, 'stageRunner updates financialRoomRig');
+  assert.match(mainSrc, /createFinancialRoomRig/, 'main.js instantiates financialRoomRig');
+  assert.match(mainSrc, /financialRoomRig\.root/, 'main.js prewarms financialRoomRig at startup');
+});
+
+test('Financial Guarantee Scenario 1 (1st floor) & Floor 2 Courtroom: pure math, single violet shield pulse -> steady glow, voice-only prompt, 3D rigs & wiring', async () => {
+  const deskPose = getGuideBoardCameraPose(false);
+  const anchor = computeFinancialGuaranteeSceneAnchor({
+    camPos: { x: deskPose.pos[0], y: deskPose.pos[1], z: deskPose.pos[2] },
+    lookAt: { x: deskPose.look[0], y: deskPose.look[1], z: deskPose.look[2] },
+    floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+    isMobile: false,
+    turnSign: -1,
+    enableRoomBuild: true,
+  });
+
+  // 1) Inactive Scenario 1 returns all zeros
+  const idleS1 = computeFinancialScenario1State(5.0, false, {});
+  assert.equal(idleS1.active, false);
+  assert.equal(idleS1.rearDoorsOpen, 0);
+  assert.equal(idleS1.contractBoomExtend, 0);
+  assert.equal(idleS1.shieldWallAdvance, 0);
+  assert.equal(idleS1.shieldVioletGlow, 0);
+
+  // 2) Active Scenario 1: sliding doors -> right shield wall advance + contract boom -> SINGLE violet pulse -> steady 1.0 glow
+  const sDoorsDone = computeFinancialScenario1State(FINANCIAL_SCENARIO1_DOORS_SEC, true, {});
+  assert.equal(sDoorsDone.rearDoorsOpen, 1, 'rear elevator doors fully open by FINANCIAL_SCENARIO1_DOORS_SEC');
+  assert.ok(sDoorsDone.contractBoomExtend > 0 && sDoorsDone.contractBoomExtend < 0.6, 'contract boom begins extending after doors start parting');
+
+  const sPeak = computeFinancialScenario1State(2.55, true, {});
+  assert.equal(sPeak.shieldWallAdvance, 1, 'right shield wall reaches front edge by 2.55s');
+  assert.ok(sPeak.shieldVioletGlow > 1.25 && sPeak.shieldVioletGlow < 1.5, `shield fires a single activation pulse > 1.25 (got ${sPeak.shieldVioletGlow.toFixed(3)})`);
+
+  const sSettledA = computeFinancialScenario1State(FINANCIAL_SCENARIO1_DURATION_SEC + 0.2, true, {});
+  const sSettledB = computeFinancialScenario1State(FINANCIAL_SCENARIO1_DURATION_SEC + 12.0, true, {});
+  assert.equal(sSettledA.settled, true, 'Scenario 1 marks settled after single pulse completes');
+  assert.equal(sSettledA.contractBoomExtend, 1, 'contract boom fully extended to center');
+  assert.equal(sSettledA.shieldVioletGlow, 1, 'shield settles to steady constant purple glow 1.0');
+  assert.equal(sSettledB.shieldVioletGlow, 1, 'shield stays constant 1.0 with zero infinite oscillation');
+
+  // 3) Camera poses for Scenario 1, Floor 1, and Floor 2 Courtroom
+  const camS1 = computeFinancialScenario1CameraPose(anchor, 1, false, {});
+  const camF1 = computeFinancialFloor1CameraPose(anchor, {});
+  const camF2 = computeFinancialFloor2CameraPose(anchor, false, {});
+  assert.ok(Number.isFinite(camS1.camX) && Number.isFinite(camS1.lookY), 'Scenario 1 camera pose finite');
+  assert.ok(Math.abs(camF1.camX - anchor.camPosX) < 1e-6, 'Floor 1 overview returns to room anchor camPos');
+  assert.ok(camF2.camY > camF1.camY + 3.0, 'Floor 2 courtroom camera elevates cleanly above Floor 1');
+  assert.ok(Math.abs(camF2.floorBaseY - (anchor.squareY + FINANCIAL_FLOOR2_BASE_Y)) < 1e-6, 'Floor 2 baseY matches FINANCIAL_FLOOR2_BASE_Y');
+
+  // 4) Hidden phantom prompt for voice-only Scenario 1 narration
+  const prompt = buildFinancialScenario1Prompt({ stage: STAGES.INTRO });
+  assert.match(prompt, /СКРЫТЫЙ ИМПУЛЬС СЦЕНАРИЯ 1/i);
+  assert.match(prompt, /27\/ПР-2024/);
+  assert.match(prompt, /фиолетовым щитом/i);
+  assert.match(prompt, /убытков/i);
+
+  // 5) 3D FinancialRoomRig Scenario 1 mechanics + FinancialCourtroomRig Floor 2 structure
+  const THREE = await import('three');
+  const { createFinancialRoomRig } = await import('./src/scene/financialRoomRig.js');
+  const { createFinancialCourtroomRig } = await import('./src/scene/financialCourtroomRig.js');
+  const scene = new THREE.Scene();
+  const roomRig = createFinancialRoomRig({ scene, isMobile: false });
+  const courtRig = createFinancialCourtroomRig({
+    scene,
+    armorNormalTex: roomRig.armorNormalTex,
+    armorOrmTex: roomRig.armorOrmTex,
+    isMobile: false,
+  });
+  roomRig.setAnchor(anchor);
+  courtRig.setAnchor(anchor);
+
+  const stReady = computeFinancialGuaranteeState(FINANCIAL_ROOM_BUILD_END_SEC + 0.5, anchor, {});
+  roomRig.update(stReady, 15.0, idleS1);
+  const closedLeftX = roomRig.leftDoorGroup.position.x;
+  const closedRightX = roomRig.rightDoorGroup.position.x;
+  const idleWallZ = roomRig.movableShieldWallGroup.position.z;
+  const idleShieldZ = roomRig.shieldContainer.position.z;
+  assert.equal(roomRig.contractBoomGroup.visible, false, 'contract boom hidden before Scenario 1');
+
+  roomRig.update(stReady, 18.0, sSettledA);
+  assert.ok(roomRig.leftDoorGroup.position.x < closedLeftX - 0.9, 'left rear door slides left in Scenario 1');
+  assert.ok(roomRig.rightDoorGroup.position.x > closedRightX + 0.9, 'right rear door slides right in Scenario 1');
+  assert.equal(roomRig.contractBoomGroup.visible, true, 'contract boom extends into center in Scenario 1');
+  assert.ok(roomRig.contractBoomGroup.position.z > 0.5, 'contract lectern reaches readable center position');
+  assert.ok(roomRig.movableShieldWallGroup.position.z > idleWallZ + 2.4, 'right rear wall slides forward to front edge');
+  assert.ok(roomRig.shieldContainer.position.z > idleShieldZ + 2.4, '3D SECUDEX S-shield advances synchronously with right wall');
+  assert.ok(roomRig.shieldHousingMesh, '3D SECUDEX shield has separate dark curved armored housing for high contrast');
+  assert.ok(roomRig.shieldMesh.material.emissiveIntensity > 0.55, 'S-shield illuminates with steady original logo-gradient glow');
+  assert.equal(roomRig.contractFrontMesh.material.isMeshBasicMaterial, true, 'Floor 1 contract uses non-bloomed crisp readable material');
+
+  // Floor 2 Courtroom sits directly above Floor 1, exposes open parquet above structural deck,
+  // 4 clean architectural materials, floor-based culling (structuralShellGroup/courtroomInteriorGroup), and 3D volumetric bays
+  assert.equal(roomRig.armorNormalTex, null, 'Floor 1 room omits heavy machined armor cassette normal map');
+  assert.equal(roomRig.armorOrmTex, null, 'Floor 1 room omits heavy machined armor cassette ORM map');
+
+  courtRig.update(stReady, 18.0, null, { activeFloor: 1 });
+  assert.equal(courtRig.root.visible, true, 'Floor 2 Courtroom root visible once Floor 1 is built');
+  assert.equal(courtRig.structuralShellGroup.visible, true, 'Floor 2 structural columns/deck visible from Floor 1');
+  assert.equal(courtRig.courtroomInteriorGroup.visible, false, 'Floor 2 courtroom interior culled on Floor 1 before ascent');
+
+  courtRig.update(stReady, 18.0, null, { activeFloor: 2 });
+  assert.equal(courtRig.courtroomInteriorGroup.visible, true, 'Floor 2 courtroom interior visible on Floor 2');
+  assert.ok(courtRig.deckTopY < courtRig.woodDeckMesh.position.y, 'Parquet wood deck sits strictly above structural cylinder top');
+  assert.ok(Math.abs(courtRig.woodDeckMesh.position.y - 0.250) < 1e-6, 'Parquet sits cleanly at y = 0.250');
+  assert.ok(courtRig.courtLeatherMesh && courtRig.courtWoodDeskMesh && courtRig.floorInlayMesh && courtRig.readingLampMesh, 'Courtroom exposes clean leather, wood desks, inlay rings, and warm reading lamp meshes');
+  assert.ok(Math.abs(courtRig.root.position.y - (anchor.squareY + FINANCIAL_FLOOR2_BASE_Y)) < 1e-5, 'Courtroom sits strictly above Floor 1');
+  courtRig.courtDarkMesh.geometry.computeBoundingBox();
+  assert.ok(
+    courtRig.courtDarkMesh.geometry.boundingBox.min.y <= -FINANCIAL_FLOOR2_BASE_Y + 0.05,
+    'Floor 2 symmetric perimeter support columns reach all the way down to Floor 1 ground'
+  );
+  assert.equal(typeof courtRig.setSpreadTextures, 'function', 'Courtroom exposes setSpreadTextures(leftUrl, rightUrl)');
+  assert.ok(courtRig.leftPageMesh && courtRig.rightPageMesh, 'Courtroom open-book lectern has left and right page meshes');
+  assert.equal(courtRig.leftPageMesh.material.isMeshBasicMaterial, true, 'Floor 2 open book uses non-bloomed crisp readable material');
+  assert.ok(courtRig.centerScreenMesh && courtRig.leftScreenMesh && courtRig.rightScreenMesh, 'Courtroom has 3 architectural bays above judge podium');
+
+  // Floor 1 culls unseen under-deck blocks when viewing Floor 2
+  roomRig.update(stReady, 20.0, sSettledA, null, { activeFloor: 2 });
+  assert.equal(roomRig.rearBlockGroup.visible, false, 'Floor 1 rear block culled when viewing Floor 2');
+  assert.equal(roomRig.rightBlockGroup.visible, false, 'Floor 1 right block culled when viewing Floor 2');
+  assert.equal(roomRig.contractBoomGroup.visible, false, 'Floor 1 contract boom culled when viewing Floor 2');
+  assert.equal(roomRig.shieldContainer.visible, false, 'Floor 1 shield culled when viewing Floor 2');
+
+  // 6) Verify wiring across index.html, hudController.js, assistantRig.js, stageRunner.js, main.js
+  const [htmlSrc, hudSrc, assistantSrc, runnerSrc, mainSrc] = await Promise.all([
+    fs.readFile(new URL('./index.html', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/ui/hudController.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/scene/assistantRig.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/stages/stageRunner.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/main.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(htmlSrc, /id="financial-guarantee-dock"/, 'index.html includes simplified Financial Guarantee dock');
+  assert.match(htmlSrc, /id="fg-scenario1-btn"/, 'index.html includes Scenario 1 button');
+  assert.match(hudSrc, /financial-guarantee-dock-active/, 'hudController toggles simplified dock in ROOM_READY');
+  assert.match(assistantSrc, /function triggerVoiceOnlyPrompt/, 'assistantRig supports voice-only hidden prompts without restoring 3D body');
+  assert.match(runnerSrc, /triggerFinancialScenario1/, 'stageRunner implements triggerFinancialScenario1');
+  assert.match(runnerSrc, /setFinancialFloor/, 'stageRunner implements setFinancialFloor');
+  assert.match(mainSrc, /createFinancialCourtroomRig/, 'main.js instantiates and prewarms financialCourtroomRig');
+  assert.match(mainSrc, /autostartMode === 'guarantee2'/, 'main.js supports ?autostart=guarantee2 for instant Floor 2 inspection');
+});
+
+test('Scenario 2 Courtroom, non-miniature Floor 1 camera framing, triplanar UV fix, GuideBoard beam gantry, and compact right return pillar', async () => {
+  const THREE = await import('three');
+  const deskPose = getGuideBoardCameraPose(false);
+  const anchor = computeFinancialGuaranteeSceneAnchor({
+    camPos: { x: deskPose.pos[0], y: deskPose.pos[1], z: deskPose.pos[2] },
+    lookAt: { x: deskPose.look[0], y: deskPose.look[1], z: deskPose.look[2] },
+    floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+    isMobile: false,
+    turnSign: -1,
+    enableRoomBuild: true,
+  });
+
+  // 1) До нажатия Сценария 2 камера стоит на архитектурной дистанции 9.15:
+  //    весь 1-й этаж [-1.96..+4.78], щит SECUDEX и правый столб возврата (locX=3.45, locZ=2.35) входят в 16:9 целиком,
+  //    а палуба 2-го этажа (y = FINANCIAL_FLOOR2_BASE_Y) строго ВЫШЕ верхнего среза кадра!
+  assert.ok(anchor.stageDist <= 9.5 && anchor.stageDist >= 8.8, 'Floor 1 camera frames structure + right return pillar with monumental scale');
+  const camLocalY = anchor.camPosY - anchor.squareY;
+  const lookLocalY = anchor.look90Y - anchor.squareY;
+  const pitchRad = Math.atan2(lookLocalY - camLocalY, anchor.stageDist);
+  const halfVRad = (48 * 0.5 * Math.PI) / 180;
+  const topSlope = Math.tan(pitchRad + halfVRad);
+  const topVisibleAtFrontDeck = camLocalY + (anchor.stageDist - 5.18) * topSlope;
+  const topVisibleAtCenter = camLocalY + anchor.stageDist * topSlope;
+  const topVisibleAtRearDeck = camLocalY + (anchor.stageDist + 5.18) * topSlope;
+  assert.ok(topVisibleAtFrontDeck < FINANCIAL_FLOOR2_BASE_Y - 1.5, 'Floor 2 front rim is well above Floor 1 camera frustum');
+  assert.ok(topVisibleAtCenter < FINANCIAL_FLOOR2_BASE_Y - 1.0, 'Floor 2 center is well above Floor 1 camera frustum');
+  assert.ok(topVisibleAtRearDeck < FINANCIAL_FLOOR2_BASE_Y - 0.2, 'Entire Floor 2 deck stays out of frame until Scenario 2 is pressed');
+
+  // Горизонтальный охват при 16:9 вмещает левый край шахты (-2.36), правый блок со щитом (+4.92) и столб возврата (3.45, z=2.35)
+  const rightX = -anchor.fwd90Z;
+  const rightZ = anchor.fwd90X;
+  const lookCenterLocalX = (anchor.look90X - anchor.squareX) * rightX + (anchor.look90Z - anchor.squareZ) * rightZ;
+  const halfSpanX = (anchor.stageDist - 1.44) * Math.tan(halfVRad) * (16 / 9);
+  assert.ok(lookCenterLocalX - halfSpanX < -2.45, 'Left columns & pylon of Floor 1 fit cleanly inside frame');
+  assert.ok(lookCenterLocalX + halfSpanX > 5.05, 'Right SECUDEX shield block & right columns fit cleanly inside frame');
+  const pillarHalfSpanX = (anchor.stageDist - 2.35) * Math.tan(halfVRad) * (16 / 9);
+  assert.ok(lookCenterLocalX + pillarHalfSpanX > 4.20, 'Floor 1 compact return pillar + button at locX=3.45 fit cleanly inside 16:9 frame with right margin');
+
+  // 2) Математика Сценария 2 и скрытый голосовой промпт Зала суда
+  const s2Idle = computeFinancialScenario2State(2.0, false);
+  assert.equal(s2Idle.active, false);
+  assert.equal(s2Idle.liftAscend, 0);
+
+  const s2Lift = computeFinancialScenario2State(FINANCIAL_SCENARIO2_LIFT_SEC, true);
+  assert.ok(s2Lift.liftAscend > 0.99, 'techno-lift carriage reaches top of 4-floor shaft by FINANCIAL_SCENARIO2_LIFT_SEC');
+  const s2Peak = computeFinancialScenario2State(13.75, true);
+  const s2Settled = computeFinancialScenario2State(FINANCIAL_SCENARIO2_DURATION_SEC + 1.0, true);
+  assert.ok(s2Peak.scalesGlow > 1.05, 'Scales of Justice perform single activation pulse in Courtroom after lift fade');
+  assert.equal(s2Settled.settled, true);
+  assert.ok(Math.abs(s2Settled.scalesGlow - 1.0) < 1e-6, 'Scales of Justice settle to steady 1.0 glow');
+
+  const s2Cam = computeFinancialScenario2CameraPose(anchor, 1, false);
+  assert.equal(s2Cam.floor, 2);
+  assert.ok(s2Cam.targetCamY > anchor.squareY + FINANCIAL_FLOOR2_BASE_Y + 2.0, 'Scenario 2 camera lands inside Floor 2 Courtroom');
+
+  const s2Prompt = buildFinancialScenario2Prompt({ financialGuaranteeActive: true, financialGuaranteeFloor: 2 });
+  assert.match(s2Prompt, /Зал[а]?\s+судебного заседания/i, 'Scenario 2 prompt describes the Floor 2 Courtroom');
+  assert.match(s2Prompt, /корпус.*не отображается/i, 'Scenario 2 prompt enforces voice-only mode');
+
+  // 3) Проверка трипланарных UV, физической несущей балки Доски-путеводителя и малого правого столба возврата
+  const { applyWorldTriplanarUv } = await import('./src/core/geometryMerge.js');
+  const cyl = new THREE.CylinderGeometry(4.8, 4.9, 0.24, 16);
+  applyWorldTriplanarUv(cyl, 4.4);
+  const uv = cyl.getAttribute('uv');
+  assert.ok(uv && uv.count > 0, 'applyWorldTriplanarUv populates clean world-scale UVs on cylindrical deck');
+  cyl.dispose();
+
+  const makeCtx = () => ({
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, arc() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+    rect() {}, clip() {}, fill() {}, stroke() {}, fillText() {}, drawImage() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+    putImageData() {},
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      return tag === 'canvas' ? { width: 256, height: 256, getContext: makeCtx } : {};
+    },
+  };
+  try {
+    const { createGuideBoardRig } = await import('./src/scene/guideBoardRig.js');
+    const { createGuideReturnPillarRig } = await import('./src/scene/guideReturnPillarRig.js');
+    const scene = new THREE.Scene();
+
+    const gRig = createGuideBoardRig({ scene, maxAnisotropy: 2 });
+    const deskTf = computeGuideBoardTransform({
+      camPos: deskPose.pos,
+      lookAt: deskPose.look,
+      fovDeg: 48,
+      aspect: 16 / 9,
+      isMobile: false,
+    });
+    gRig.setAnchorTransform(deskTf, new THREE.Quaternion());
+    gRig.setPhase(GUIDE_BOARD_PHASES.OPEN);
+    gRig.update(0.016, 1.0);
+    const yAt1 = gRig.root.position.y;
+    gRig.update(0.016, 2.2);
+    const yAt2 = gRig.root.position.y;
+    assert.equal(gRig.gantryGroup.visible, true, 'Guide Board physical support beam gantry is visible');
+    assert.equal(gRig.gantryGroup.position.y, FINANCIAL_GUARANTEE_FLOOR_Y, 'Guide Board support beam gantry stands strictly on floor');
+    assert.ok(Math.abs(yAt1 - yAt2) < 1e-9, 'Guide Board rests solidly on beam without mid-air floating bob');
+
+    const pRig = createGuideReturnPillarRig({ scene, maxAnisotropy: 2 });
+    pRig.setPlacement({ x: 3.5, y: -1.96, z: 2.2, rotY: -0.4, scale: 0.48, compactBack: true });
+    for (let i = 0; i < 30; i++) pRig.update(true, 0.03, i * 0.03);
+    assert.equal(pRig.root.visible, true);
+    assert.ok(Math.abs(pRig.root.position.x - 3.5) < 1e-6, 'Compact right return pillar adopts side-scene right placement');
+    assert.ok(Math.abs(pRig.root.scale.x - 0.48) < 0.02, 'Compact right return pillar uses compact scale');
+    pRig.resetPlacement();
+    pRig.update(true, 0.03, 2.0);
+    assert.ok(pRig.root.scale.x > 0.75, 'resetPlacement restores main platform pillar scale');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  const [htmlSrc, runnerSrc] = await Promise.all([
+    fs.readFile(new URL('./index.html', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/stages/stageRunner.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(htmlSrc, /id="fg-scenario2-btn"/, 'index.html includes Scenario 2 Courtroom button');
+  assert.match(runnerSrc, /triggerFinancialScenario2/, 'stageRunner implements triggerFinancialScenario2');
+  assert.match(runnerSrc, /0xfff5e8/, 'stageRunner uses warm neutral interior lighting for Floor 2 Courtroom');
+  assert.match(runnerSrc, /lights\.bottomLight\.intensity\s*=\s*0\.7/, 'stageRunner dims violet bottomLight during side scene');
+  assert.match(runnerSrc, /lights\.bottomLight\.intensity\s*=\s*3\.8/, 'stageRunner restores bottomLight on exit');
+});
+
+test('SECUDEX voice knowledge base, 3 extracted guide sections, guide button reactions, context rollover compression, voice dismiss, and draggable circular mini-plate work end-to-end', async () => {
+  // 1) Приоритет №1 базы знаний и речевого регламента в системном промпте + 3 вычлененных раздела
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /ПРИОРИТЕТ № 1/);
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /не выявили — компенсируем/i);
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /пэдээф, ворд или эф-бэ-два/i);
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /РЕАКЦИЯ НА НАЖАТИЕ КНОПКИ ПУТЕВОДИТЕЛЯ/);
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /dismiss_assistant/);
+  assert.ok(ASSISTANT_SYSTEM_INSTRUCTION_PRESET.includes(ASSISTANT_SECTION_FINANCIAL_GUARANTEE));
+  assert.ok(ASSISTANT_SYSTEM_INSTRUCTION_PRESET.includes(ASSISTANT_SECTION_HOW_ANALYSIS_WORKS));
+  assert.ok(ASSISTANT_SYSTEM_INSTRUCTION_PRESET.includes(ASSISTANT_SECTION_LAWYER_PARTICIPATION));
+
+  assert.match(ASSISTANT_SECTION_FINANCIAL_GUARANTEE, /вступившим в законную силу судебным актом/i);
+  assert.match(ASSISTANT_SECTION_FINANCIAL_GUARANTEE, /никогда не называй гарантию словом «страховка»/i);
+  assert.match(ASSISTANT_SECTION_HOW_ANALYSIS_WORKS, /бесплатную предпроверку на сайте SECUDEX/i);
+  assert.match(ASSISTANT_SECTION_HOW_ANALYSIS_WORKS, /без раскрытия оглавления/i);
+  assert.match(ASSISTANT_SECTION_LAWYER_PARTICIPATION, /живой профильный юрист/i);
+  assert.match(ASSISTANT_SECTION_LAWYER_PARTICIPATION, /закрытый кабинет/i);
+
+  // 2) Реакции на все 3 кнопки путеводителя помечены как реакция, содержат свой раздел и предлагают не мешать / рассказать
+  for (const key of ['financial_guarantee', 'analysis', 'lawyer_participation']) {
+    const section = ASSISTANT_GUIDE_SECTIONS[key];
+    assert.ok(section && section.sectionPrompt.length > 100);
+    const reaction = buildGuideButtonReactionPrompt(key, {
+      stage: STAGES.INTRO,
+      financialGuaranteeActive: key !== 'analysis',
+      financialGuaranteeScenario: key,
+    });
+    assert.match(reaction, /\[РЕАКЦИЯ НА НАЖАТИЕ КНОПКИ ПУТЕВОДИТЕЛЯ:/);
+    assert.ok(reaction.includes(section.sectionPrompt), `${key} reaction includes extracted section`);
+    assert.match(reaction, /не мешать/i, `${key} reaction offers not to disturb`);
+    assert.match(reaction, /рассказать подробнее/i, `${key} reaction offers full explanation`);
+  }
+
+  // 3) Детектор голосовой команды «уходи / выключись / не говори» без ложных срабатываний на текст договора
+  assert.equal(isAssistantDismissVoiceCommand('Пожалуйста, уходи пока'), true);
+  assert.equal(isAssistantDismissVoiceCommand('Выключись, я сам посмотрю'), true);
+  assert.equal(isAssistantDismissVoiceCommand('Не говори сейчас, не мешай'), true);
+  assert.equal(isAssistantDismissVoiceCommand('Помолчи секунду'), true);
+  assert.equal(isAssistantDismissVoiceCommand('А если контрагент уходит от ответственности в договоре?'), false);
+  assert.equal(isAssistantDismissVoiceCommand('Расскажи подробнее про гарантию'), false);
+
+  // 4) Сжатие истории и расчёт порога пересоздания сессии при заполнении контекстного окна
+  assert.equal(shouldRolloverLiveContext({ totalTokens: 5000, turnCount: 3, audioSeconds: 30 }), false);
+  assert.equal(shouldRolloverLiveContext({ totalTokens: 20000, maxTokens: 24000, rolloverRatio: 0.8 }), true);
+  assert.equal(shouldRolloverLiveContext({ totalTokens: 1000, turnCount: 16, maxTurns: 16 }), true);
+  assert.equal(shouldRolloverLiveContext({ totalTokens: 1000, goAway: true }), true);
+
+  const compressed = compressConversationHistory([
+    { role: 'user', text: buildGuideButtonReactionPrompt('financial_guarantee') },
+    { role: 'assistant', text: 'Здесь работает принцип не выявили — компенсируем. Рассказать подробнее или не мешать?' },
+    { role: 'user', text: 'Расскажи про решение суда' },
+    { role: 'assistant', text: 'Выплата открывается вступившим в силу судебным актом в пределах лимита тарифа.' },
+  ], '', 700);
+  assert.match(compressed, /нажата кнопка путеводителя: Финансовая гарантия/);
+  assert.match(compressed, /решение суда/);
+  assert.ok(compressed.length <= 700);
+
+  const instWithCompressed = buildAssistantSystemInstruction('Базовый пресет', { stage: STAGES.INTRO }, compressed);
+  assert.match(instWithCompressed, /СЖАТЫЙ КОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА/);
+  assert.ok(instWithCompressed.includes(compressed));
+
+  const resumePrompt = buildAssistantResumeDialoguePrompt({ guideBoardActive: true }, compressed);
+  assert.match(resumePrompt, /ВОЗВРАТА В ДИАЛОГ/);
+  assert.match(resumePrompt, /НЕ НАЧИНАЙ ГОВОРИТЬ САМ/);
+
+  // 5) Интеграционная проверка GeminiLiveClient: авто-пересоздание сессии при заполнении контекстного окна + уход по голосу
+  const prevWs = globalThis.WebSocket;
+  const prevWin = globalThis.window;
+  const sockets = [];
+
+  class RolloverFakeWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      this.url = url;
+      this.readyState = RolloverFakeWebSocket.CONNECTING;
+      this.sent = [];
+      sockets.push(this);
+    }
+    send(payload) {
+      this.sent.push(JSON.parse(payload));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  globalThis.WebSocket = RolloverFakeWebSocket;
+  globalThis.window = prevWin || {};
+  try {
+    let rolloverCount = 0;
+    let dismissCount = 0;
+    let lastDismissSummary = '';
+    const client = createGeminiLiveClient({
+      getApiKey: () => 'AIzaSyRolloverTestKey',
+      getSystemInstruction: (summary) =>
+        buildAssistantSystemInstruction('Тестовый системный промпт SECUDEX', { stage: STAGES.INTRO }, summary),
+      contextMaxTokens: 10000,
+      contextRolloverRatio: 0.8,
+      onContextRollover: () => { rolloverCount++; },
+      onVoiceDismiss: ({ compressedSummary }) => {
+        dismissCount++;
+        lastDismissSummary = compressedSummary;
+      },
+    });
+
+    await client.start({ initialPrompt: 'Привет, расскажи про гарантию', optionalMic: true });
+    assert.equal(sockets.length, 1);
+    const ws1 = sockets[0];
+    ws1.readyState = RolloverFakeWebSocket.OPEN;
+    ws1.onopen();
+    assert.ok(ws1.sent[0].setup.inputAudioTranscription, 'extended setup enables inputAudioTranscription');
+    assert.ok(ws1.sent[0].setup.outputAudioTranscription, 'extended setup enables outputAudioTranscription');
+    assert.equal(ws1.sent[0].setup.tools[0].functionDeclarations[0].name, ASSISTANT_DISMISS_TOOL_NAME);
+
+    await ws1.onmessage({ data: JSON.stringify({ setupComplete: {} }) });
+    // Эмулируем ответ модели и заполнение контекстного окна (8500 >= 8000 токенов)
+    await ws1.onmessage({
+      data: JSON.stringify({
+        usageMetadata: { totalTokenCount: 8500 },
+        serverContent: {
+          inputTranscription: { text: 'Как работает финансовая гарантия?' },
+          outputTranscription: { text: 'Не выявили риск в договоре — компенсируем убытки по решению суда.' },
+          turnComplete: true,
+        },
+      }),
+    });
+
+    assert.equal(rolloverCount, 1, 'session automatically recreated when context window fills up');
+    assert.equal(sockets.length, 2, 'second WebSocket opened seamlessly');
+    const ws2 = sockets[1];
+    ws2.readyState = RolloverFakeWebSocket.OPEN;
+    ws2.onopen();
+    const setup2Text = ws2.sent[0].setup.systemInstruction.parts[0].text;
+    assert.match(setup2Text, /СЖАТЫЙ КОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА/, 'recreated session receives compressed context');
+    assert.match(setup2Text, /финансовая гарантия/i, 'compressed context preserves user question');
+
+    await ws2.onmessage({ data: JSON.stringify({ setupComplete: {} }) });
+    // Эмулируем голосовую просьбу «уходи, не мешай» + короткую реплику помощника и вызов dismiss_assistant
+    await ws2.onmessage({
+      data: JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: 'Ладно, уходи пока, не говори' },
+          outputTranscription: { text: 'Понял, не мешаю. Если понадоблюсь — вызовите меня справа.' },
+          turnComplete: true,
+        },
+        toolCall: {
+          functionCalls: [{ id: 'call_1', name: ASSISTANT_DISMISS_TOOL_NAME, args: { reason: 'user_asked_silence' } }],
+        },
+      }),
+    });
+
+    assert.equal(dismissCount, 1, 'onVoiceDismiss fired after short farewell turn completes');
+    assert.equal(client.isActive(), false, 'client enters standby idle after voice dismiss');
+    assert.equal(client.hasConversationHistory(), true, 'conversation history retained for resume');
+    assert.match(lastDismissSummary, /Понял, не мешаю/, 'farewell and prior context preserved in compressed summary');
+    client.stop();
+  } finally {
+    globalThis.WebSocket = prevWs;
+    globalThis.window = prevWin;
+  }
+
+  // 6) Проверка перетаскиваемой круглой мини-пластины справа чуть выше угла (без backdrop-filter: blur)
+  const clampedTopLeft = clampMiniPlatePosition(-50, -30, 1280, 720, 112, 128, 10);
+  assert.deepEqual(clampedTopLeft, { left: 10, top: 10 });
+  const clampedBottomRight = clampMiniPlatePosition(2000, 1500, 1280, 720, 112, 128, 10);
+  assert.deepEqual(clampedBottomRight, { left: 1158, top: 582 });
+
+  const [htmlSrc, cssSrc, mainSrc, stageSrc] = await Promise.all([
+    fs.readFile(new URL('./index.html', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/ui/hud.css', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/main.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/stages/stageRunner.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(htmlSrc, /id="assistant-mini-plate"/, 'index.html mounts floating circular mini-plate');
+  assert.match(cssSrc, /#assistant-mini-plate\s*\{[\s\S]*?right:\s*22px;[\s\S]*?top:\s*30%;/, 'mini-plate positioned on the right slightly above center');
+  assert.doesNotMatch(cssSrc.slice(cssSrc.indexOf('#assistant-mini-plate')), /backdrop-filter/, 'no backdrop-filter blur on mini-plate');
+  assert.match(mainSrc, /createAssistantMiniPlateController/, 'main.js initializes draggable circular mini-plate');
+  assert.match(stageSrc, /triggerGuideSectionReaction/, 'stageRunner triggers section reaction on Guide Board button press');
+  assert.match(stageSrc, /enterAnalysisFromGuide/, 'stageRunner transitions assistant into Analysis with reaction');
+});
+
+test('ScriptProcessor fallback, passive SpeechRecognition, and server ?debug=perf cooldown survive session rollover without staleness or queue spam', async () => {
+  const prevWs = globalThis.WebSocket;
+  const prevWin = globalThis.window;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevBtoa = globalThis.btoa;
+  const prevAtob = globalThis.atob;
+
+  const sockets = [];
+  let scriptProcessorRef = null;
+  let speechRecRef = null;
+
+  class RolloverMicWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      this.url = url;
+      this.readyState = RolloverMicWebSocket.CONNECTING;
+      this.sent = [];
+      sockets.push(this);
+    }
+    send(payload) {
+      this.sent.push(JSON.parse(payload));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  class FakeSpeechRecognition {
+    constructor() {
+      this.started = 0;
+      this.stopped = 0;
+      speechRecRef = this;
+    }
+    start() { this.started++; }
+    stop() { this.stopped++; }
+  }
+
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.sampleRate = 16000;
+      this.destination = {};
+      // Без audioWorklet -> принудительно включает резервный ScriptProcessorNode
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+    createAnalyser() {
+      return { fftSize: 256, connect() {}, disconnect() {}, getByteTimeDomainData() {} };
+    }
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createScriptProcessor() {
+      scriptProcessorRef = {
+        onaudioprocess: null,
+        connect() {},
+        disconnect() {},
+      };
+      return scriptProcessorRef;
+    }
+    async close() { this.state = 'closed'; }
+  }
+
+  globalThis.WebSocket = RolloverMicWebSocket;
+  globalThis.btoa = prevBtoa || ((str) => Buffer.from(str, 'binary').toString('base64'));
+  globalThis.atob = prevAtob || ((b64) => Buffer.from(b64, 'base64').toString('binary'));
+  globalThis.window = {
+    AudioContext: FakeAudioContext,
+    SpeechRecognition: FakeSpeechRecognition,
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        async getUserMedia() {
+          return { getTracks: () => [{ stop() {} }] };
+        },
+      },
+    },
+  });
+
+  try {
+    let dismissCount = 0;
+    const client = createGeminiLiveClient({
+      getApiKey: () => 'AIzaSyMicRolloverKey',
+      getSystemInstruction: () => 'Системная инструкция SECUDEX',
+      contextMaxTokens: 10000,
+      contextRolloverRatio: 0.8,
+      onVoiceDismiss: () => { dismissCount++; },
+    });
+
+    const started = await client.start({ optionalMic: false });
+    assert.equal(started, true, 'microphone capture attached via ScriptProcessor fallback');
+    assert.ok(scriptProcessorRef?.onaudioprocess, 'ScriptProcessor onaudioprocess registered');
+    assert.ok(speechRecRef, 'passive SpeechRecognition started');
+
+    const ws1 = sockets[0];
+    ws1.readyState = RolloverMicWebSocket.OPEN;
+    ws1.onopen();
+    await ws1.onmessage({ data: JSON.stringify({ setupComplete: {} }) });
+
+    // Переполняем контекстное окно -> пересоздаём сессию (sessionToken увеличивается, а micGenToken сохраняется)
+    await ws1.onmessage({
+      data: JSON.stringify({
+        usageMetadata: { totalTokenCount: 9000 },
+        serverContent: { outputTranscription: { text: 'Ответ до пересоздания' }, turnComplete: true },
+      }),
+    });
+    assert.equal(sockets.length, 2, 'session rolled over to ws2');
+    const ws2 = sockets[1];
+    ws2.readyState = RolloverMicWebSocket.OPEN;
+    ws2.onopen();
+    await ws2.onmessage({ data: JSON.stringify({ setupComplete: {} }) });
+
+    // 1) Проверяем, что ScriptProcessor продолжает пересылать звук в ws2 после пересоздания сессии
+    const samples = new Float32Array(1600).fill(0.25);
+    scriptProcessorRef.onaudioprocess({
+      inputBuffer: { getChannelData: () => samples },
+    });
+    const audioFramesOnWs2 = ws2.sent.filter((f) => Boolean(f.realtimeInput?.audio?.data));
+    assert.equal(audioFramesOnWs2.length, 1, 'ScriptProcessor still forwards PCM audio after context rollover');
+
+    // 2) Проверяем, что пассивный SpeechRecognition перезапускается на onend и ловит «уходи» после пересоздания сессии
+    const prevStartCount = speechRecRef.started;
+    speechRecRef.onend();
+    assert.equal(speechRecRef.started, prevStartCount + 1, 'passive SpeechRecognition auto-restarts after rollover');
+
+    speechRecRef.onresult({
+      resultIndex: 0,
+      results: [[{ transcript: 'уходи пожалуйста' }]],
+    });
+    assert.equal(client.isMicEnabled(), false, 'passive SpeechRecognition immediately disables mic on voice dismiss');
+    await ws2.onmessage({
+      data: JSON.stringify({
+        serverContent: { outputTranscription: { text: 'Принято, не мешаю.' }, turnComplete: true },
+      }),
+    });
+    assert.equal(dismissCount, 1, 'passive SpeechRecognition completes voice dismiss after rollover');
+    client.stop();
+  } finally {
+    globalThis.WebSocket = prevWs;
+    globalThis.window = prevWin;
+    globalThis.btoa = prevBtoa;
+    globalThis.atob = prevAtob;
+    if (prevNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+
+  // 3) Проверяем защиту GET /?debug=perf от спама очереди в server.js
+  const serverSrc = await fs.readFile(new URL('./server.js', import.meta.url), 'utf8');
+  assert.match(serverSrc, /!pageOpenContextInFlight/, 'server.js prevents concurrent page-open queue buildup');
+  assert.match(serverSrc, /now - lastPageOpenCaptureAt >= CHANGE_CONTEXT_DEDUPE_MS/, 'server.js throttles GET /?debug=perf by CHANGE_CONTEXT_DEDUPE_MS');
+});
+
+test('Upgrade blocks 1-5: assistant-first guide board with blinking arrows, reference prompt, session action log, 3D engraved beam, and 4-floor lift with platinum report to courtroom', async () => {
+  const THREE = await import('three');
+  const fs = await import('node:fs/promises');
+
+  // 1) Фаза ASSISTANT_ARRIVING перед BUILDING на доске-путеводителе + приветствие про 3 направления
+  assert.equal(GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING, 'assistant_arriving');
+  assert.ok(GUIDE_ASSISTANT_ARRIVE_SEC > 0.5);
+  assert.equal(isGuideBoardBlockingPlatformUi(GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING), true);
+
+  const guideGreeting = buildAssistantPhantomGreetingPrompt(null, { stage: STAGES.INTRO, guideBoardActive: true });
+  assert.match(guideGreeting, /прилетел первым/i);
+  assert.match(guideGreeting, /мигающими стрелками/i);
+  assert.match(guideGreeting, /Финансовая гарантия/i);
+  assert.match(guideGreeting, /Как работает анализ/i);
+  assert.match(guideGreeting, /Участие юриста/i);
+
+  // 2) Системный промпт в формате справочного материала + блок лога сессии
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /УКАЗАНИЯ ПО ИСПОЛЬЗОВАНИЮ СПРАВОЧНОГО МАТЕРИАЛА/);
+  assert.match(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, /ЛОГ ДЕЙСТВИЙ ПОЛЬЗОВАТЕЛЯ В СЕССИИ/);
+
+  let fakeNow = 10000;
+  const recordedLines = [];
+  const log = createSessionActionLog({
+    maxEntries: 6,
+    now: () => fakeNow,
+    onRecord: (_entry, line) => recordedLines.push(line),
+  });
+  log.record('guide_financial', 'Выбрана Финансовая гарантия');
+  fakeNow += 4500;
+  log.record('fg_scenario2', 'Запущен Сценарий 2: Заседание суда');
+  assert.equal(log.size(), 2);
+  assert.equal(recordedLines.length, 2);
+  const summary = log.getSummary();
+  assert.match(summary, /Выбрана Финансовая гарантия/);
+  assert.match(summary, /Запущен Сценарий 2/);
+  assert.equal(formatSessionActionLog([]), '');
+
+  const sysInstWithLog = buildAssistantSystemInstruction(
+    ASSISTANT_SYSTEM_INSTRUCTION_PRESET,
+    { stage: STAGES.INTRO, financialGuaranteeActive: true, financialGuaranteeFloor: 1 },
+    '',
+    summary
+  );
+  assert.match(sysInstWithLog, /ЛОГ ДЕЙСТВИЙ ПОЛЬЗОВАТЕЛЯ В СЕССИИ/);
+  assert.ok(sysInstWithLog.includes('Запущен Сценарий 2'));
+
+  // 3) Математика 4-этажного лифта Сценария 2:
+  //    - красные рамки 4 рисков -> 3 фиксируются на этажах 1-3, 4-й остаётся НЕТРОНУТЫМ (riskFixed3 === 0)
+  //    - исчезновение верхней балки при начале подъёма
+  //    - закрытие верхних створок + плавное кинематографичное затухание -> Зал суда с подсветкой 4-го риска
+  const sExit = computeFinancialScenario2State(1.20, true);
+  assert.ok(sExit.doorsOpen > 0.9, '1st floor doors open before ascent');
+  assert.ok(sExit.contractExtend > 0.85, 'contract extends with red risk frames');
+  assert.ok(sExit.riskOverlayAlpha > 0.5, 'red risk frames appear on extended contract');
+  assert.equal(sExit.beamFadeOut, 0, 'header beam stays visible before lift starts');
+
+  const sTier1 = computeFinancialScenario2State(3.20, true);
+  assert.equal(sTier1.activeShaftTier, 1);
+  assert.ok(sTier1.beamFadeOut > 0.95, 'header beam fades out once lift ascends');
+  assert.ok(sTier1.sideReportReveal > 0.95, 'side platinum SECUDEX report rides alongside contract');
+  assert.ok(sTier1.riskFixed0 > 0.2 && sTier1.riskFixed0 < 1, 'risk 0 transfers on floor 1');
+  assert.equal(sTier1.riskTransferIndex, 0);
+  assert.equal(sTier1.riskFixed3, 0, '4th risk stays untouched');
+
+  const sTier3Done = computeFinancialScenario2State(8.05, true);
+  assert.ok(sTier3Done.riskFixed0 === 1 && sTier3Done.riskFixed1 === 1 && sTier3Done.riskFixed2 === 1, 'first 3 risks fixed in platinum report by end of floor 3');
+  assert.equal(sTier3Done.riskFixed3, 0, '4th risk remains untouched after floor 3');
+
+  const sTier4 = computeFinancialScenario2State(9.40, true);
+  assert.equal(sTier4.activeShaftTier, 4);
+  assert.equal(sTier4.riskFixed3, 0, '4th risk stays strictly untouched on floor 4');
+  assert.equal(sTier4.riskTransferPulse, 0, 'no transfer beam on floor 4');
+  assert.ok(sTier4.liftWorldOffsetY > FINANCIAL_LIFT_TOP_Y * 0.85);
+
+  const sDoorsClose = computeFinancialScenario2State(11.45, true);
+  assert.ok(sDoorsClose.contractExtend < 0.05, 'contract retracts back into rear hatch at top');
+  assert.ok(sDoorsClose.topDoorsClose > 0.75, 'top sliding doors close after contract retracts');
+
+  const sDarkPeak = computeFinancialScenario2State(FINANCIAL_SCENARIO2_CUT_SEC, true);
+  assert.ok(sDarkPeak.cinematicDarkness > 0.95, 'cinematic light fade reaches darkness at cut');
+  assert.ok(sDarkPeak.lightScale < 0.1, 'scene light dims cleanly at dark cut');
+  assert.equal(sDarkPeak.inCourtroom, true, 'switches to Courtroom at cut');
+
+  const sCourt = computeFinancialScenario2State(FINANCIAL_SCENARIO2_DURATION_SEC, true);
+  assert.equal(sCourt.inCourtroom, true);
+  assert.equal(sCourt.cinematicDarkness, 0, 'light restores completely in Courtroom');
+  assert.equal(sCourt.courtMissedRiskGlow, 1, 'missed 4th risk glows on Courtroom contract');
+
+  // 4) 3D-риги: мигающие стрелки доски, 3D-гравировка на балке + кнопка возврата слева,
+  //    боковой платиновый отчёт с выключенным щитом, 4 разные среды шахты, подсветка риска в Зале суда
+  const makeCtx = () => ({
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, arc() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+    rect() {}, clip() {}, fill() {}, stroke() {}, fillText() {}, drawImage() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+    putImageData() {},
+  });
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => (tag === 'canvas'
+    ? { width: 256, height: 256, getContext: makeCtx }
+    : { addEventListener() {}, removeEventListener() {}, style: {} });
+  globalThis.document = {
+    createElement: makeEl,
+    createElementNS: (_ns, tag) => makeEl(tag),
+  };
+  try {
+    const { DEFAULT_GUIDE_HOTSPOTS, createGuideBoardRig } = await import('./src/scene/guideBoardRig.js');
+    const { createFinancialRoomRig } = await import('./src/scene/financialRoomRig.js');
+    const { createFinancialCourtroomRig } = await import('./src/scene/financialCourtroomRig.js');
+    const scene = new THREE.Scene();
+
+    assert.deepEqual(
+      DEFAULT_GUIDE_HOTSPOTS.map((h) => h.direction),
+      ['left', 'forward', 'right'],
+      'guide board hotspots declare left/forward/right directions'
+    );
+    const gb = createGuideBoardRig({ scene, maxAnisotropy: 2 });
+    gb.setPhase(GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING);
+    gb.update(0.016, 0.5);
+    assert.equal(gb.root.visible, false, 'guide board stays hidden while assistant arrives first');
+
+    const room = createFinancialRoomRig({ scene, maxAnisotropy: 2 });
+    const court = createFinancialCourtroomRig({ scene, maxAnisotropy: 2 });
+    const finReady = {
+      roomVisible: true,
+      blueprintReveal: 0,
+      centralBuild: 1,
+      liftBuild: 1,
+      rearBuild: 1,
+      rightBuild: 1,
+      shieldReveal: 1,
+      liftThrust: 0.8,
+    };
+
+    // На 1-м этаже видна верхняя балка с 3D-гравировкой и кнопкой возврата слева
+    room.update(finReady, 1.0, null, null, { activeFloor: 1 });
+    assert.equal(room.frontHeaderBeamGroup.visible, true, 'front header beam with 3D engraving & return button is visible on Floor 1');
+    assert.ok(room.engravedTitleMesh.geometry.getAttribute('position').count > 100, '3D engraved SECUDEX title has physical 3D geometry');
+    assert.ok(room.beamReturnBtnMesh.position.x < room.engravedTitleMesh.position.x, 'return button sits left of center engraving on beam');
+
+    // Во время подъёма по 4-этажному лифту: балка исчезла, шахта из 4 сред и боковой платиновый отчёт видны, Зал суда скрыт
+    room.update(finReady, 4.0, null, sTier1, { activeFloor: 1 });
+    court.update(finReady, 4.0, sTier1, { activeFloor: 1 });
+    assert.equal(room.frontHeaderBeamGroup.visible, false, 'front header beam disappears when lift ascends');
+    assert.equal(room.tallLiftShaftGroup.visible, true, '4-floor tall lift shaft is visible during ascent');
+    assert.equal(room.sideReportPlatformGroup.visible, true, 'side platinum SECUDEX report rides alongside contract');
+    assert.equal(room.contractRiskFrames.length, 4, '4 red risk highlight frames mounted on contract');
+    assert.equal(court.root.visible, false, 'Courtroom stays hidden while climbing 4-floor lift shaft');
+
+    // После затухания в Зале суда: Зал суда и подсветка пропущенного 4-го риска видны
+    room.update(finReady, 14.4, null, sCourt, { activeFloor: 2 });
+    court.update(finReady, 14.4, sCourt, { activeFloor: 2 });
+    assert.equal(room.tallLiftShaftGroup.visible, false, 'tall lift shaft hides inside Courtroom');
+    assert.equal(court.root.visible, true, 'Courtroom appears after cinematic fade');
+    assert.equal(court.missedRiskGroup.visible, true, 'missed 4th risk frame is highlighted on Courtroom contract');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // 5) Проверка архитектурных инвариантов в исходниках
+  const [assistantSrc, runnerSrc, htmlSrc] = await Promise.all([
+    fs.readFile(new URL('./src/scene/assistantRig.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/stages/stageRunner.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./index.html', import.meta.url), 'utf8'),
+  ]);
+  assert.match(assistantSrc, /if \(userDismissedAssistant\) return false;/, 'navigation/scenario buttons do not re-enable assistant after user dismiss');
+  assert.match(assistantSrc, /waitForUser \|\| resumeDialogue/, 'resuming dialogue stays silent and waits for user response');
+  assert.match(runnerSrc, /!_finAnchor\.enableRoomBuild\s*&&\s*state\.financialGuaranteePhase/, 'return pillar is hidden inside Financial Guarantee');
+  assert.match(htmlSrc, /id="fg-return-guide-btn"/, '2D return-to-guide button present in Financial Guarantee dock');
+});
+
+test('Financial Guarantee V2 (Blocks A & B): perf stats, 3-tier quality presets with hysteresis, PBR/HDRI wiring, culling <=2 shaft chambers & courtroom page readiness', async () => {
+  const fs = await import('node:fs/promises');
+  const {
+    computeFramePerfStats,
+    QUALITY_PRESETS,
+    selectInitialQualityPreset,
+    resolveEffectivePixelRatio,
+    createQualityHysteresisRegulator,
+  } = await import('./timeline.js');
+
+  // 1) Pure frame perf stats calculator
+  const emptyStats = computeFramePerfStats(new Float64Array(16), 0);
+  assert.equal(emptyStats.sampleCount, 0);
+  assert.equal(emptyStats.avgFps, 0);
+
+  const sampleBuf = new Float64Array([16, 17, 16, 18, 20, 16, 17, 16, 19, 40]);
+  const perfStats = computeFramePerfStats(sampleBuf, 10);
+  assert.equal(perfStats.sampleCount, 10);
+  assert.equal(perfStats.maxFrameMs, 40);
+  assert.equal(perfStats.p95FrameMs, 40);
+  assert.ok(perfStats.avgFrameMs > 19 && perfStats.avgFrameMs < 20);
+  assert.ok(perfStats.avgFps > 50 && perfStats.avgFps < 53);
+
+  // 2) 3-tier quality presets (default medium, DPR caps, emergency low scale without breaking base resolveRenderDpr)
+  const defLaptop = selectInitialQualityPreset({ isIntegratedGpu: true, cores: 8, memoryGb: 8 });
+  assert.equal(defLaptop.preset, QUALITY_PRESETS.MEDIUM, 'default startup preset is medium');
+  assert.equal(defLaptop.canUpgradeToHigh, false, 'integrated GPU caps automatic upgrade at medium');
+
+  const defPc = selectInitialQualityPreset({ isIntegratedGpu: false, isSoftwareGl: false, cores: 12, memoryGb: 16 });
+  assert.equal(defPc.preset, QUALITY_PRESETS.MEDIUM, 'desktop PC also starts safely on medium');
+  assert.equal(defPc.canUpgradeToHigh, true, 'discrete GPU desktop may upgrade to high after sustained stability');
+
+  const forcedLow = selectInitialQualityPreset({ forcedPreset: 'low' });
+  assert.equal(forcedLow.preset, QUALITY_PRESETS.LOW);
+  assert.equal(forcedLow.locked, true);
+
+  assert.equal(resolveEffectivePixelRatio({ devicePixelRatio: 2, preset: 'high' }), 1.5);
+  assert.equal(resolveEffectivePixelRatio({ devicePixelRatio: 2, preset: 'medium' }), 1.25);
+  assert.equal(resolveEffectivePixelRatio({ devicePixelRatio: 2, preset: 'low', emergencyScale: false }), 1.0);
+  assert.equal(resolveEffectivePixelRatio({ devicePixelRatio: 2, preset: 'low', emergencyScale: true }), 0.85);
+  assert.equal(resolveEffectivePixelRatio({ devicePixelRatio: 1, preset: 'high' }), 1.0, 'never exceeds native DPR');
+
+  // 3) Hysteresis regulator: single spike does NOT switch, 3 slow windows step down, >=13s smooth steps up
+  const reg = createQualityHysteresisRegulator({ initialPreset: 'medium', canUpgradeToHigh: true });
+  // Single slow spike ignored
+  assert.equal(reg.evaluateWindow({ avgFrameMs: 38, maxFrameMs: 45, windowMs: 2000, canSample: true }).changed, false);
+  assert.equal(reg.evaluateWindow({ avgFrameMs: 16, maxFrameMs: 20, windowMs: 2000, canSample: true }).changed, false);
+  assert.equal(reg.getState().preset, 'medium', 'single slow window does not drop preset');
+  // Tainted windows ignored
+  for (let i = 0; i < 4; i++) {
+    assert.equal(reg.evaluateWindow({ avgFrameMs: 55, maxFrameMs: 70, windowMs: 2000, canSample: false }).changed, false);
+  }
+  assert.equal(reg.getState().preset, 'medium', 'tainted windows never drop preset');
+  // 3 consecutive slow windows drop medium -> low
+  reg.evaluateWindow({ avgFrameMs: 34, maxFrameMs: 40, windowMs: 2000, canSample: true });
+  reg.evaluateWindow({ avgFrameMs: 35, maxFrameMs: 41, windowMs: 2000, canSample: true });
+  const rDrop = reg.evaluateWindow({ avgFrameMs: 36, maxFrameMs: 42, windowMs: 2000, canSample: true });
+  assert.equal(rDrop.changed, true);
+  assert.equal(rDrop.preset, 'low');
+  assert.equal(rDrop.emergencyScale, false);
+  // 3 more severely slow windows activate emergency 0.85 scale on low
+  reg.evaluateWindow({ avgFrameMs: 48, maxFrameMs: 55, windowMs: 2000, canSample: true });
+  reg.evaluateWindow({ avgFrameMs: 49, maxFrameMs: 56, windowMs: 2000, canSample: true });
+  const rEmerg = reg.evaluateWindow({ avgFrameMs: 50, maxFrameMs: 58, windowMs: 2000, canSample: true });
+  assert.equal(rEmerg.changed, true);
+  assert.equal(rEmerg.preset, 'low');
+  assert.equal(rEmerg.emergencyScale, true);
+  // Sustained smooth work (>= 13s) steps up emergency -> low -> medium -> high without oscillation
+  let stepUpRes = null;
+  for (let i = 0; i < 7; i++) {
+    stepUpRes = reg.evaluateWindow({ avgFrameMs: 14, maxFrameMs: 18, windowMs: 2000, canSample: true });
+  }
+  assert.equal(stepUpRes.changed, true);
+  assert.equal(stepUpRes.preset, 'low');
+  assert.equal(stepUpRes.emergencyScale, false);
+  for (let i = 0; i < 7; i++) {
+    stepUpRes = reg.evaluateWindow({ avgFrameMs: 14, maxFrameMs: 18, windowMs: 2000, canSample: true });
+  }
+  assert.equal(stepUpRes.changed, true);
+  assert.equal(stepUpRes.preset, 'medium');
+
+  // 4) Architectural invariants: RGBELoader 1K HDRI, Poly Haven PBR maps, culling, courtroom readiness, ASSETS.md
+  const [rendererSrc, roomSrc, courtSrc, assetsMd] = await Promise.all([
+    fs.readFile(new URL('./src/core/renderer.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/scene/financialRoomRig.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./src/scene/financialCourtroomRig.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('./ASSETS.md', import.meta.url), 'utf8'),
+  ]);
+  assert.match(rendererSrc, /RGBELoader/, 'renderer uses Three.js 0.160.0 RGBELoader for 1K HDRI');
+  assert.match(rendererSrc, /studio_small_09_1k\.hdr/, 'renderer loads local Poly Haven 1K studio HDRI');
+  assert.match(rendererSrc, /applyQualityPreset/, 'renderer exposes live preset switching without reloading textures');
+  assert.match(roomSrc, /blue_metal_plate_diff_1k\.jpg/, 'room loads Poly Haven 1K metal diffuse map');
+  assert.match(roomSrc, /blue_metal_plate_nor_gl_1k\.jpg/, 'room loads Poly Haven 1K Normal GL map');
+  assert.match(roomSrc, /blue_metal_plate_rough_1k\.jpg/, 'room loads Poly Haven 1K roughness map');
+  assert.match(roomSrc, /makeContactShadowPlane/, 'room adds static contact shadows with zero shadow maps');
+  assert.match(roomSrc, /FinancialPlatinumReportRiskIndicators/, 'platinum report mounts 4 physical optical capture indicators');
+  assert.match(roomSrc, /deckEmerge/, 'platinum report deploys smoothly out of right cabin wing without 0.84 scale pop-in');
+  assert.match(courtSrc, /arePagesReady/, 'courtroom exposes page texture readiness check');
+  assert.match(assetsMd, /blue_metal_plate/, 'ASSETS.md documents blue_metal_plate attribution');
+  assert.match(assetsMd, /studio_small_09/, 'ASSETS.md documents studio_small_09 HDRI attribution');
 });

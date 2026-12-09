@@ -109,13 +109,7 @@ export function updateIntroDirector({
       camera.fov = 52 - 4 * zoomEase;
       camera.updateProjectionMatrix();
     }
-  } else if (!state.userInteracting && !state.userCameraOverride && (!state.introZoomSettled || (state.hasPlayedStartupIntro && state.stageTimer < 1.8))) {
-    if (playStartupIntro) {
-      state.introZoomSettled = true;
-      state.hasPlayedStartupIntro = true;
-      controls.enabled = true;
-      onIntroComplete();
-    }
+  } else if (!state.guideBoardActive && !state.financialGuaranteeActive && !state.userInteracting && !state.userCameraOverride && (!state.introZoomSettled || (state.hasPlayedStartupIntro && state.stageTimer < 1.8))) {
     irisOverlay.style.opacity = '0';
     camera.up.set(0, 1, 0);
     if (state.hasPlayedStartupIntro && !playStartupIntro) {
@@ -130,6 +124,12 @@ export function updateIntroDirector({
     if (camera.fov !== 48) {
       camera.fov = 48;
       camera.updateProjectionMatrix();
+    }
+    if (playStartupIntro) {
+      state.introZoomSettled = true;
+      state.hasPlayedStartupIntro = true;
+      controls.enabled = true;
+      onIntroComplete();
     }
   }
 }

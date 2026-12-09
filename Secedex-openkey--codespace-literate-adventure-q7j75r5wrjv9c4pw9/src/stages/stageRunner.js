@@ -14,7 +14,35 @@ import {
   getTransferRiskCardState,
   getRiskProjectionCameraState,
   getContractBalanceState,
+  computeRetroTimerState,
+  RETRO_TIMER_SCAN_SECONDS,
+  GUIDE_BOARD_PHASES,
+  GUIDE_STEP_BACK_SEC,
+  GUIDE_ASSISTANT_ARRIVE_SEC,
+  GUIDE_RETURN_SEC,
+  isGuideBoardBlockingPlatformUi,
+  getGuideBoardCameraPose,
+  computeGuideBoardTransform,
+  shouldShowGuideReturnPillar,
+  FINANCIAL_GUARANTEE_PHASES,
+  FINANCIAL_GUARANTEE_FLOOR_Y,
+  FINANCIAL_FOLD_END_SEC,
+  FINANCIAL_WARMUP_END_SEC,
+  FINANCIAL_ROOM_BUILD_END_SEC,
+  FINANCIAL_FLOOR2_BASE_Y,
+  computeFinancialGuaranteeSceneAnchor,
+  computeFinancialGuaranteeState,
+  computeFinancialScenario1State,
+  computeFinancialScenario1CameraPose,
+  computeFinancialScenario2State,
+  computeFinancialScenario2CameraPose,
+  computeFinancialFloor1CameraPose,
+  computeFinancialFloor2CameraPose,
 } from './timelineMath.js';
+import {
+  buildFinancialScenario1Prompt,
+  buildFinancialScenario2Prompt,
+} from '../config/assistantPreset.js';
 import { updateTechnosphereAnimation } from '../scene/aiSpheres.js';
 import { updateIntroDirector } from './introDirector.js';
 import { ensureFinalLogoCanvasReady } from '../core/textures.js';
@@ -38,6 +66,7 @@ const RISK_CARD_ANCHORS = [
 
 export function createStageRunner({
   state,
+  sessionActionLog = null,
   isMobile,
   isSoftwareGl = false,
   deviceProfile,
@@ -55,6 +84,12 @@ export function createStageRunner({
   setPreludeBoost = null,
   roboMenuRig,
   assistantRig = null,
+  retroTimerRig = null,
+  guideBoardRig = null,
+  guideReturnPillarRig = null,
+  financialSeedRig = null,
+  financialRoomRig = null,
+  financialCourtroomRig = null,
   sfx,
   voicePlayer,
   hud,
@@ -134,6 +169,694 @@ export function createStageRunner({
     tiltRad: 0,
     activeWeightsCount: 0,
   };
+  const _retroTimerState = {
+    visible: false,
+    seconds: RETRO_TIMER_SCAN_SECONDS,
+    mode: 'standby',
+    active: false,
+    colonOn: true,
+  };
+  // Состояние отхода камеры и доски-путеводителя после стартового облёта (0 аллокаций в кадре)
+  const _guideTransform = {
+    boardX: 0, boardY: 0, boardZ: 0, scale: 1, worldW: 3.24, worldH: 4.92,
+    visW: 10, visH: 6, fwdX: 0, fwdY: 0, fwdZ: -1, upX: 0, upY: 1, upZ: 0,
+    assistantX: 0, assistantY: 3, assistantZ: 14, assistantScale: 0.68,
+  };
+  const _guideCamStartPos = new THREE.Vector3();
+  const _guideCamStartLook = new THREE.Vector3();
+  const _guideCamTargetPos = new THREE.Vector3();
+  const _guideCamTargetLook = new THREE.Vector3();
+  const _guidePerchObj = { x: 0, y: 0, z: 0, scale: 0.68 };
+  const _guideCamTmpQuat = new THREE.Quaternion();
+  const _guideLookMat = new THREE.Matrix4();
+  const _guideUpVec = new THREE.Vector3(0, 1, 0);
+  let guidePhaseTimer = 0;
+  let guideCloseOpenPanel = false;
+
+  function computeAndApplyGuideAnchor(fromPos, fromLook, camQuat) {
+    computeGuideBoardTransform({
+      camPos: fromPos,
+      lookAt: fromLook,
+      fovDeg: camera.fov,
+      aspect: camera.aspect || (window.innerWidth / Math.max(1, window.innerHeight)),
+      isMobile,
+    }, _guideTransform);
+    guideBoardRig?.setAnchorTransform?.(_guideTransform, camQuat);
+    _guidePerchObj.x = _guideTransform.assistantX;
+    _guidePerchObj.y = _guideTransform.assistantY;
+    _guidePerchObj.z = _guideTransform.assistantZ;
+    _guidePerchObj.scale = _guideTransform.assistantScale;
+  }
+
+  function startGuideBoardSequence(options = {}) {
+    if (!guideBoardRig) return;
+    const pose = getGuideBoardCameraPose(isMobile);
+    _guideCamStartPos.copy(camera.position);
+    _guideCamStartLook.copy(controls.target);
+    _guideCamTargetPos.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    _guideCamTargetLook.set(pose.look[0], pose.look[1], pose.look[2]);
+    guidePhaseTimer = 0;
+    guideCloseOpenPanel = false;
+    state.guideBoardActive = true;
+    if (options?.instant) {
+      camera.position.copy(_guideCamTargetPos);
+      controls.target.copy(_guideCamTargetLook);
+      camera.lookAt(controls.target);
+      camera.updateMatrixWorld(true);
+      computeAndApplyGuideAnchor(camera.position, controls.target, camera.quaternion);
+      state.hasVisitedGuideBoard = true;
+      state.guideBoardPhase = GUIDE_BOARD_PHASES.OPEN;
+      controls.enabled = true;
+      guideBoardRig.setPhase(GUIDE_BOARD_PHASES.OPEN);
+      assistantRig?.enterGuidePerch?.(_guidePerchObj, { isInitialGuideOpen: false });
+      guideBoardRig.update?.(5.0, 5.0);
+      hud.syncUI();
+      return;
+    }
+    state.guideBoardPhase = GUIDE_BOARD_PHASES.STEPPING_BACK;
+    controls.enabled = false;
+    guideBoardRig.setPhase(GUIDE_BOARD_PHASES.STEPPING_BACK);
+    hud.syncUI();
+  }
+
+  function returnToGuideBoard() {
+    if (!guideBoardRig || state.guideBoardActive) return;
+    if (state.financialGuaranteeActive) {
+      exitFinancialGuarantee();
+    }
+    stopSlideTransition();
+    roboMenuRig?.setDeployed?.(false, { immediate: false });
+    if (state.stage !== STAGES.INTRO) {
+      const prevCamX = camera.position.x;
+      const prevCamY = camera.position.y;
+      const prevCamZ = camera.position.z;
+      const prevLookX = controls.target.x;
+      const prevLookY = controls.target.y;
+      const prevLookZ = controls.target.z;
+      state.hasPlayedStartupIntro = true;
+      enterStage(STAGES.INTRO, null);
+      camera.position.set(prevCamX, prevCamY, prevCamZ);
+      controls.target.set(prevLookX, prevLookY, prevLookZ);
+      camera.lookAt(controls.target);
+    }
+    startGuideBoardSequence();
+  }
+
+  function closeGuideBoard({ openProjectionPanel = false, fromGuideButton = false } = {}) {
+    if (!state.guideBoardActive || state.guideBoardPhase === GUIDE_BOARD_PHASES.CLOSING) return;
+    const pose = getGuideBoardCameraPose(isMobile);
+    _guideCamStartPos.copy(camera.position);
+    _guideCamStartLook.copy(controls.target);
+    _guideCamTargetPos.set(pose.platformPos[0], pose.platformPos[1], pose.platformPos[2]);
+    _guideCamTargetLook.set(pose.platformLook[0], pose.platformLook[1], pose.platformLook[2]);
+    guidePhaseTimer = 0;
+    guideCloseOpenPanel = Boolean(openProjectionPanel);
+    state.guideBoardPhase = GUIDE_BOARD_PHASES.CLOSING;
+    controls.enabled = false;
+    guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.CLOSING);
+    if (fromGuideButton) {
+      assistantRig?.enterAnalysisFromGuide?.();
+    } else {
+      assistantRig?.leaveGuidePerch?.();
+    }
+  }
+
+  function syncGuideBoardViewport() {
+    if (
+      state.guideBoardPhase !== GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING &&
+      state.guideBoardPhase !== GUIDE_BOARD_PHASES.BUILDING &&
+      state.guideBoardPhase !== GUIDE_BOARD_PHASES.OPEN
+    ) {
+      return;
+    }
+    const pose = getGuideBoardCameraPose(isMobile);
+    _v1.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    _v2.set(pose.look[0], pose.look[1], pose.look[2]);
+    _guideLookMat.lookAt(_v1, _v2, _guideUpVec);
+    _guideCamTmpQuat.setFromRotationMatrix(_guideLookMat);
+    computeAndApplyGuideAnchor(_v1, _v2, _guideCamTmpQuat);
+    assistantRig?.updateGuidePerchTarget?.(_guidePerchObj);
+  }
+
+  function updateGuideBoardFlow(dt) {
+    const phase = state.guideBoardPhase;
+    if (!isGuideBoardBlockingPlatformUi(phase)) return;
+    const safeDt = Math.min(0.1, Math.max(0, dt));
+    guidePhaseTimer += safeDt;
+
+    if (phase === GUIDE_BOARD_PHASES.STEPPING_BACK) {
+      const p = smooth01(guidePhaseTimer / GUIDE_STEP_BACK_SEC);
+      camera.position.lerpVectors(_guideCamStartPos, _guideCamTargetPos, p);
+      controls.target.lerpVectors(_guideCamStartLook, _guideCamTargetLook, p);
+      camera.lookAt(controls.target);
+      if (guidePhaseTimer >= GUIDE_STEP_BACK_SEC) {
+        camera.position.copy(_guideCamTargetPos);
+        controls.target.copy(_guideCamTargetLook);
+        camera.lookAt(controls.target);
+        camera.updateMatrixWorld(true);
+        computeAndApplyGuideAnchor(camera.position, controls.target, camera.quaternion);
+        guidePhaseTimer = 0;
+
+        // Сначала прилетает помощник (если не отключён пользователем), а затем под ним выстраивается доска-путеводитель
+        const mutedByUser = Boolean(assistantRig?.isUserDismissed?.());
+        if (!mutedByUser) {
+          state.guideBoardPhase = GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING;
+          guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING);
+          assistantRig?.enterGuidePerch?.(_guidePerchObj, { isInitialGuideOpen: !state.hasVisitedGuideBoard });
+          state.hasVisitedGuideBoard = true;
+        } else {
+          state.guideBoardPhase = GUIDE_BOARD_PHASES.BUILDING;
+          guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.BUILDING);
+          state.hasVisitedGuideBoard = true;
+        }
+      }
+    } else if (phase === GUIDE_BOARD_PHASES.ASSISTANT_ARRIVING) {
+      if (guidePhaseTimer >= GUIDE_ASSISTANT_ARRIVE_SEC) {
+        state.guideBoardPhase = GUIDE_BOARD_PHASES.BUILDING;
+        guidePhaseTimer = 0;
+        guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.BUILDING);
+      }
+    } else if (phase === GUIDE_BOARD_PHASES.BUILDING) {
+      if (guideBoardRig?.isOpen?.()) {
+        state.guideBoardPhase = GUIDE_BOARD_PHASES.OPEN;
+        controls.enabled = true;
+      }
+    } else if (phase === GUIDE_BOARD_PHASES.CLOSING) {
+      const p = smooth01(guidePhaseTimer / GUIDE_RETURN_SEC);
+      camera.position.lerpVectors(_guideCamStartPos, _guideCamTargetPos, p);
+      controls.target.lerpVectors(_guideCamStartLook, _guideCamTargetLook, p);
+      camera.lookAt(controls.target);
+      if (guidePhaseTimer >= GUIDE_RETURN_SEC) {
+        camera.position.copy(_guideCamTargetPos);
+        controls.target.copy(_guideCamTargetLook);
+        camera.lookAt(controls.target);
+        state.guideBoardPhase = GUIDE_BOARD_PHASES.DONE;
+        state.guideBoardActive = false;
+        guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.DONE);
+        roboMenuRig?.setDeployed?.(guideCloseOpenPanel, { immediate: !guideCloseOpenPanel });
+        controls.enabled = true;
+        hud.syncUI();
+      }
+    }
+  }
+
+  // Сцена «Финансовая гарантия»: поворот камеры на 90° на месте + подлёт помощника + посадка в квадрат + капсульное зерно
+  const _finAnchor = {};
+  const _finState = {};
+  const _finScenario1State = {};
+  const _finScenario2State = {};
+  const _finCamPose = {};
+  const _finPillarPlacement = { x: 0, y: 0, z: 0, rotY: 0, scale: 0.5, compactBack: true };
+  const _finFloorCtx = { activeFloor: 1 };
+  const _finCamFwd = new THREE.Vector3();
+  const _finCamRight = new THREE.Vector3();
+  const _finCamUp = new THREE.Vector3();
+  const _finWorldUp = new THREE.Vector3(0, 1, 0);
+  const _finCamGlideStartPos = new THREE.Vector3();
+  const _finCamGlideStartLook = new THREE.Vector3();
+  const _finCamGlideTargetPos = new THREE.Vector3();
+  const _finCamGlideTargetLook = new THREE.Vector3();
+  const _finLightColorBase = new THREE.Color(0xfff5e8);
+  const _finLightColorViolet = new THREE.Color(0xc4b5fd);
+  let finTimer = 0;
+  let finScenario1Timer = 0;
+  let finScenario2Timer = 0;
+  let finTouchdownSfxPlayed = false;
+  let finFoldSfxPlayed = false;
+  let finWarmupSfxPlayed = false;
+  let finTransformSfxPlayed = false;
+  let finControlsUnlocked = false;
+  let finRoomReadySynced = false;
+  let finCamGlideActive = false;
+  let finCamGlideTimer = 0;
+  let finCamGlideDuration = 1.2;
+
+  function startFinCameraGlide(tx, ty, tz, lx, ly, lz, durationSec = 1.2) {
+    _finCamGlideStartPos.copy(camera.position);
+    _finCamGlideStartLook.copy(controls.target);
+    _finCamGlideTargetPos.set(tx, ty, tz);
+    _finCamGlideTargetLook.set(lx, ly, lz);
+    finCamGlideActive = true;
+    finCamGlideTimer = 0;
+    finCamGlideDuration = Math.max(0.25, durationSec);
+    state.userCameraOverride = false;
+  }
+
+  function openSideSeedScene({
+    turnSign = -1,
+    scenario = 'financial_guarantee',
+    startAtFloor = 1,
+    instantReady = false,
+    fromGuideButton = false,
+  } = {}) {
+    if (state.financialGuaranteeActive) return;
+    stopSlideTransition();
+    const aGroup = assistantRig?.assistantGroup;
+    const startAssistantPos = (aGroup && aGroup.visible) ? aGroup.position : null;
+    const startAssistantScale = (aGroup && aGroup.visible) ? aGroup.scale.x : null;
+    const enableRoomBuild = scenario === 'financial_guarantee';
+
+    computeFinancialGuaranteeSceneAnchor({
+      camPos: camera.position,
+      lookAt: controls.target,
+      floorY: FINANCIAL_GUARANTEE_FLOOR_Y,
+      isMobile,
+      turnSign,
+      enableRoomBuild,
+      startAssistantPos,
+      startAssistantScale,
+    }, _finAnchor);
+
+    // Плавно сворачиваем доску-путеводитель без возврата камеры к платформе
+    state.guideBoardActive = false;
+    state.guideBoardPhase = GUIDE_BOARD_PHASES.DONE;
+    guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.CLOSING);
+
+    state.financialGuaranteeActive = true;
+    state.financialGuaranteeScenario = scenario;
+    state.financialGuaranteePhase = FINANCIAL_GUARANTEE_PHASES.TURNING;
+    state.financialGuaranteeFloor = enableRoomBuild && startAtFloor === 2 ? 2 : 1;
+    state.financialScenario1Active = false;
+    state.financialScenario2Active = false;
+    finTimer = 0;
+    finScenario1Timer = 0;
+    finScenario2Timer = 0;
+    finTouchdownSfxPlayed = false;
+    finFoldSfxPlayed = false;
+    finWarmupSfxPlayed = false;
+    finTransformSfxPlayed = false;
+    finControlsUnlocked = false;
+    finRoomReadySynced = false;
+    finCamGlideActive = false;
+    controls.enabled = false;
+
+    financialSeedRig?.setAnchor?.(_finAnchor);
+    if (enableRoomBuild) {
+      financialRoomRig?.setAnchor?.(_finAnchor);
+      financialCourtroomRig?.setAnchor?.(_finAnchor);
+    } else {
+      financialRoomRig?.hide?.();
+      financialCourtroomRig?.hide?.();
+    }
+    assistantRig?.enterFinancialSeed?.({ keepVoiceSession: Boolean(fromGuideButton) });
+    if (fromGuideButton) {
+      assistantRig?.triggerGuideSectionReaction?.(scenario);
+    }
+
+    if (enableRoomBuild && instantReady) {
+      finTimer = FINANCIAL_ROOM_BUILD_END_SEC + 0.05;
+      finTouchdownSfxPlayed = true;
+      finFoldSfxPlayed = true;
+      finWarmupSfxPlayed = true;
+      finTransformSfxPlayed = true;
+      state.financialGuaranteePhase = FINANCIAL_GUARANTEE_PHASES.ROOM_READY;
+      finControlsUnlocked = true;
+      finRoomReadySynced = true;
+      camera.up.set(0, 1, 0);
+      if (state.financialGuaranteeFloor === 2) {
+        computeFinancialFloor2CameraPose(_finAnchor, isMobile, _finCamPose);
+      } else {
+        computeFinancialFloor1CameraPose(_finAnchor, _finCamPose);
+      }
+      camera.position.set(_finCamPose.camX, _finCamPose.camY, _finCamPose.camZ);
+      controls.target.set(_finCamPose.lookX, _finCamPose.lookY, _finCamPose.lookZ);
+      camera.lookAt(controls.target);
+      controls.enabled = true;
+    } else {
+      sfx?.playContractBeamSound?.();
+    }
+    hud.syncUI();
+  }
+
+  function openFinancialGuarantee(options = {}) {
+    openSideSeedScene({
+      turnSign: -1,
+      scenario: 'financial_guarantee',
+      startAtFloor: options?.startAtFloor === 2 ? 2 : 1,
+      instantReady: Boolean(options?.instantReady),
+      fromGuideButton: Boolean(options?.fromGuideButton),
+    });
+  }
+
+  function openLawyerParticipation(options = {}) {
+    openSideSeedScene({
+      turnSign: 1,
+      scenario: 'lawyer_participation',
+      fromGuideButton: Boolean(options?.fromGuideButton),
+    });
+  }
+
+  let finScenario2CutLogged = false;
+  let finScenario2CamTracking = false;
+  let finScenario2TimeFrozen = false;
+
+  function triggerFinancialScenario1() {
+    if (
+      !state.financialGuaranteeActive ||
+      !_finAnchor.enableRoomBuild ||
+      state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.ROOM_READY
+    ) {
+      return;
+    }
+    state.financialGuaranteeFloor = 1;
+    state.financialScenario1Active = true;
+    state.financialScenario2Active = false;
+    finScenario1Timer = 0;
+    finScenario2Timer = 0;
+    finScenario2CamTracking = false;
+    finScenario2CutLogged = false;
+    if (irisOverlay) irisOverlay.style.opacity = '0';
+
+    computeFinancialScenario1CameraPose(_finAnchor, 1, isMobile, _finCamPose);
+    startFinCameraGlide(
+      _finCamPose.targetCamX,
+      _finCamPose.targetCamY,
+      _finCamPose.targetCamZ,
+      _finCamPose.targetLookX,
+      _finCamPose.targetLookY,
+      _finCamPose.targetLookZ,
+      1.65
+    );
+
+    // Озвучка Сценария 1 идёт ТОЛЬКО голосом через скрытый промпт (если пользователь не выключал помощника)
+    const scenarioPrompt = buildFinancialScenario1Prompt(state);
+    assistantRig?.triggerVoiceOnlyPrompt?.(scenarioPrompt);
+    sfx?.playDataTransferSound?.(false);
+    hud.syncUI();
+  }
+
+  function triggerFinancialScenario2() {
+    if (
+      !state.financialGuaranteeActive ||
+      !_finAnchor.enableRoomBuild ||
+      state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.ROOM_READY
+    ) {
+      return;
+    }
+    state.financialGuaranteeFloor = 1;
+    state.financialScenario1Active = false;
+    state.financialScenario2Active = true;
+    finScenario1Timer = 0;
+    finScenario2Timer = 0;
+    finScenario2CamTracking = true;
+    finScenario2CutLogged = false;
+    finScenario2TimeFrozen = false;
+    finCamGlideActive = false;
+    controls.enabled = false;
+    if (irisOverlay) irisOverlay.style.opacity = '0';
+
+    // Озвучка Сценария 2 идёт ТОЛЬКО голосом через скрытый промпт (если пользователь не выключал помощника)
+    const scenarioPrompt = buildFinancialScenario2Prompt(state);
+    assistantRig?.triggerVoiceOnlyPrompt?.(scenarioPrompt);
+    sfx?.playContractBeamSound?.();
+    hud.syncUI();
+  }
+
+  function setFinancialFloor(floor) {
+    if (
+      !state.financialGuaranteeActive ||
+      !_finAnchor.enableRoomBuild ||
+      state.financialGuaranteePhase !== FINANCIAL_GUARANTEE_PHASES.ROOM_READY
+    ) {
+      return;
+    }
+    const nextFloor = floor === 2 ? 2 : 1;
+    state.financialGuaranteeFloor = nextFloor;
+    finScenario2CamTracking = false;
+    if (nextFloor === 1) {
+      state.financialScenario2Active = false;
+      finScenario2Timer = 0;
+    } else if (state.financialScenario2Active && !_finScenario2State.inCourtroom) {
+      // Прямой осмотр 2-го этажа без ожидания лифта
+      state.financialScenario2Active = false;
+      finScenario2Timer = 0;
+    }
+    if (irisOverlay) irisOverlay.style.opacity = '0';
+
+    if (nextFloor === 2) {
+      if (state.financialScenario2Active) {
+        computeFinancialScenario2CameraPose(_finAnchor, 1, isMobile, _finCamPose);
+        startFinCameraGlide(
+          _finCamPose.targetCamX,
+          _finCamPose.targetCamY,
+          _finCamPose.targetCamZ,
+          _finCamPose.targetLookX,
+          _finCamPose.targetLookY,
+          _finCamPose.targetLookZ,
+          1.25
+        );
+      } else {
+        computeFinancialFloor2CameraPose(_finAnchor, isMobile, _finCamPose);
+        startFinCameraGlide(
+          _finCamPose.camX,
+          _finCamPose.camY,
+          _finCamPose.camZ,
+          _finCamPose.lookX,
+          _finCamPose.lookY,
+          _finCamPose.lookZ,
+          1.25
+        );
+      }
+    } else if (state.financialScenario1Active) {
+      computeFinancialScenario1CameraPose(_finAnchor, 1, isMobile, _finCamPose);
+      startFinCameraGlide(
+        _finCamPose.targetCamX,
+        _finCamPose.targetCamY,
+        _finCamPose.targetCamZ,
+        _finCamPose.targetLookX,
+        _finCamPose.targetLookY,
+        _finCamPose.targetLookZ,
+        1.15
+      );
+    } else {
+      computeFinancialFloor1CameraPose(_finAnchor, _finCamPose);
+      startFinCameraGlide(
+        _finCamPose.camX,
+        _finCamPose.camY,
+        _finCamPose.camZ,
+        _finCamPose.lookX,
+        _finCamPose.lookY,
+        _finCamPose.lookZ,
+        1.15
+      );
+    }
+    sfx?.playDataTransferSound?.(false);
+    hud.syncUI();
+  }
+
+  function exitFinancialGuarantee() {
+    if (!state.financialGuaranteeActive) return;
+    state.financialGuaranteeActive = false;
+    state.financialGuaranteeScenario = null;
+    state.financialGuaranteePhase = FINANCIAL_GUARANTEE_PHASES.IDLE;
+    state.financialGuaranteeFloor = 1;
+    state.financialScenario1Active = false;
+    state.financialScenario2Active = false;
+    finTimer = 0;
+    finScenario1Timer = 0;
+    finScenario2Timer = 0;
+    finScenario2CamTracking = false;
+    finScenario2CutLogged = false;
+    finControlsUnlocked = false;
+    finRoomReadySynced = false;
+    finCamGlideActive = false;
+    camera.up.set(0, 1, 0);
+    if (irisOverlay) irisOverlay.style.opacity = '0';
+    lights.scanLight.intensity = 0;
+    lights.scanLight.distance = 8.5;
+    lights.scanLight.color.setHex(0x38bdf8);
+    lights.bottomLight.intensity = 3.8;
+    lights.rimLight.intensity = 1.85;
+    guideReturnPillarRig?.resetPlacement?.();
+    financialSeedRig?.hide?.();
+    financialRoomRig?.hide?.();
+    financialCourtroomRig?.hide?.();
+    assistantRig?.exitFinancialSeed?.();
+    hud.syncUI();
+  }
+
+  function updateFinancialGuaranteeFlow(dt, t) {
+    if (!state.financialGuaranteeActive) return;
+    const safeDt = Math.min(0.1, Math.max(0, dt));
+    finTimer += safeDt;
+
+    computeFinancialGuaranteeState(finTimer, _finAnchor, _finState);
+    state.financialGuaranteePhase = _finState.phase;
+
+    if (state.financialScenario1Active) {
+      finScenario1Timer += safeDt;
+    }
+    if (state.financialScenario2Active && !finScenario2TimeFrozen) {
+      finScenario2Timer += safeDt;
+    }
+    computeFinancialScenario1State(finScenario1Timer, state.financialScenario1Active, _finScenario1State);
+    computeFinancialScenario2State(finScenario2Timer, state.financialScenario2Active, _finScenario2State);
+
+    // Переключение этажа в Зал суда в точке пика кинематографичного затухания Сценария 2
+    if (state.financialScenario2Active && _finScenario2State.inCourtroom && !finScenario2CutLogged) {
+      finScenario2CutLogged = true;
+      state.financialGuaranteeFloor = 2;
+      sessionActionLog?.record?.('fg_courtroom_arrival', 'Сцена перешла в 2-й этаж Зала суда с подсветкой пропущенного 4-го риска');
+      hud.syncUI();
+    }
+
+    // 1. Управление камерой:
+    //    - фаза входа (разворот ±90° и сборка 1-го этажа);
+    //    - синхронное сопровождение лифта Сценария 2 сквозь 4 этажа + скрытый переход в Зал суда;
+    //    - либо плавный glide при переключении этажей / Сценария 1.
+    if (!finControlsUnlocked) {
+      camera.position.set(_finState.camX, _finState.camY, _finState.camZ);
+      controls.target.set(_finState.lookX, _finState.lookY, _finState.lookZ);
+      if (Math.abs(_finState.bankRoll) > 1e-5) {
+        _finCamFwd.set(
+          _finState.lookX - _finState.camX,
+          _finState.lookY - _finState.camY,
+          _finState.lookZ - _finState.camZ
+        ).normalize();
+        _finCamRight.crossVectors(_finCamFwd, _finWorldUp).normalize();
+        _finCamUp.crossVectors(_finCamRight, _finCamFwd).normalize();
+        camera.up.copy(_finCamUp).multiplyScalar(Math.cos(_finState.bankRoll))
+          .addScaledVector(_finCamRight, Math.sin(_finState.bankRoll))
+          .normalize();
+      } else {
+        camera.up.set(0, 1, 0);
+      }
+      camera.lookAt(controls.target);
+
+      const readyPhase = _finAnchor.enableRoomBuild
+        ? FINANCIAL_GUARANTEE_PHASES.ROOM_READY
+        : FINANCIAL_GUARANTEE_PHASES.SEED_REST;
+      if (_finState.phase === readyPhase) {
+        finControlsUnlocked = true;
+        camera.up.set(0, 1, 0);
+        controls.target.set(_finAnchor.look90X, _finAnchor.look90Y, _finAnchor.look90Z);
+        camera.lookAt(controls.target);
+        controls.enabled = true;
+        if (!finRoomReadySynced) {
+          finRoomReadySynced = true;
+          hud.syncUI();
+        }
+      }
+    } else if (state.financialScenario2Active && finScenario2CamTracking) {
+      computeFinancialScenario2CameraPose(_finAnchor, _finScenario2State, isMobile, _finCamPose);
+      camera.position.set(_finCamPose.camX, _finCamPose.camY, _finCamPose.camZ);
+      controls.target.set(_finCamPose.lookX, _finCamPose.lookY, _finCamPose.lookZ);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(controls.target);
+      if (_finScenario2State.settled) {
+        finScenario2CamTracking = false;
+        controls.enabled = true;
+      }
+    } else if (finCamGlideActive) {
+      if (state.userInteracting) {
+        finCamGlideActive = false;
+      } else {
+        finCamGlideTimer += safeDt;
+        const p = smooth01(finCamGlideTimer / finCamGlideDuration);
+        camera.position.lerpVectors(_finCamGlideStartPos, _finCamGlideTargetPos, p);
+        controls.target.lerpVectors(_finCamGlideStartLook, _finCamGlideTargetLook, p);
+        camera.lookAt(controls.target);
+        if (finCamGlideTimer >= finCamGlideDuration) {
+          camera.position.copy(_finCamGlideTargetPos);
+          controls.target.copy(_finCamGlideTargetLook);
+          camera.lookAt(controls.target);
+          finCamGlideActive = false;
+          controls.enabled = true;
+        }
+      }
+    }
+
+    // 2. Обновление помощника, 3D-рига квадрата/капсулы, 1-го этажа (и 4-этажного лифта) и 2-го этажа (Зал суда)
+    assistantRig?.applyFinancialSeedPose?.(_finState);
+    financialSeedRig?.update?.(_finState, t);
+    if (_finAnchor.enableRoomBuild) {
+      _finFloorCtx.activeFloor = state.financialGuaranteeFloor === 2 ? 2 : 1;
+      financialRoomRig?.update?.(_finState, t, _finScenario1State, _finScenario2State, _finFloorCtx);
+      financialCourtroomRig?.update?.(_finState, t, _finScenario2State, _finFloorCtx);
+    }
+
+    // 3. Кинематографичное освещение и плавное затухание света в переходе лифт -> Зал суда
+    const roomBuild = _finState.roomBuildProgress || 0;
+    const rightX = -_finAnchor.fwd90Z;
+    const rightZ = _finAnchor.fwd90X;
+    const shieldGlow = _finScenario1State.shieldVioletGlow || 0;
+    const s2LightScale = state.financialScenario2Active ? (_finScenario2State.lightScale ?? 1) : 1;
+    let s2Darkness = state.financialScenario2Active ? (_finScenario2State.cinematicDarkness || 0) : 0;
+    // Не открываем Зал суда поверх чёрных недогруженных страниц: держим ирис тёмным до готовности текстур страниц
+    if (
+      state.financialScenario2Active &&
+      _finScenario2State.inCourtroom &&
+      financialCourtroomRig?.arePagesReady &&
+      !financialCourtroomRig.arePagesReady()
+    ) {
+      s2Darkness = Math.max(s2Darkness, 0.98);
+    }
+
+    if (irisOverlay) {
+      irisOverlay.style.opacity = s2Darkness > 0.002 ? s2Darkness.toFixed(3) : '0';
+    }
+
+    lights.bottomLight.intensity = 0.7 * s2LightScale;
+    lights.rimLight.intensity = 0.65 * s2LightScale;
+
+    if (_finAnchor.enableRoomBuild && state.financialScenario2Active && _finScenario2State.inLiftShaft) {
+      const liftY = _finScenario2State.liftWorldOffsetY || 0;
+      const tier = _finScenario2State.activeShaftTier || 0;
+      // Нейтральный студийный холодно-белый свет (едва заметный оттенок ≤ 10% под этаж),
+      // чтобы платиновый отчёт SECUDEX всегда оставался честной холодной платиной без сиреневой засветки!
+      const tierHex = tier === 1 ? 0xedf6ff : (tier === 2 ? 0xfff8ee : (tier === 3 ? 0xf2f0ff : (tier === 4 ? 0xf5ecee : 0xf4f7fb)));
+      lights.scanLight.color.setHex(tierHex);
+      lights.scanLight.distance = 18;
+      lights.scanLight.position.set(
+        _finAnchor.squareX - _finAnchor.fwd90X * 2.8 + rightX * 0.35,
+        _finAnchor.squareY + liftY + 2.55,
+        _finAnchor.squareZ - _finAnchor.fwd90Z * 2.8 + rightZ * 0.35
+      );
+      lights.scanLight.intensity = (tier === 4 ? 2.4 : 2.9) * s2LightScale;
+    } else if (_finAnchor.enableRoomBuild && (state.financialGuaranteeFloor === 2 || _finScenario2State.inCourtroom)) {
+      lights.scanLight.color.setHex(0xfff5e8);
+      lights.scanLight.distance = 18;
+      lights.scanLight.position.set(
+        _finAnchor.squareX - _finAnchor.fwd90X * 0.6,
+        _finAnchor.squareY + FINANCIAL_FLOOR2_BASE_Y + 4.2,
+        _finAnchor.squareZ - _finAnchor.fwd90Z * 0.6
+      );
+      lights.scanLight.intensity = 5.2 * s2LightScale;
+    } else {
+      lights.scanLight.distance = 14;
+      if (shieldGlow > 0.005) {
+        lights.scanLight.color.lerpColors(_finLightColorBase, _finLightColorViolet, Math.min(0.45, shieldGlow * 0.45));
+      } else {
+        lights.scanLight.color.setHex(roomBuild > 0.25 ? 0xfff5e8 : 0xdbeafe);
+      }
+      lights.scanLight.position.set(
+        _finAnchor.squareX - _finAnchor.fwd90X * (1.15 + roomBuild * 1.95 + shieldGlow * 0.65) + rightX * (roomBuild * 1.65),
+        _finAnchor.seedY + 1.55 + roomBuild * 1.25,
+        _finAnchor.squareZ - _finAnchor.fwd90Z * (1.15 + roomBuild * 1.95 + shieldGlow * 0.65) + rightZ * (roomBuild * 1.65)
+      );
+      const seedLightBoost = _finState.squareReveal * 2.1 + (_finState.seamFlash || 0) * 2.4;
+      const roomLightBoost = roomBuild * 3.8 + (_finState.shieldReveal || 0) * 0.45 + shieldGlow * 1.0;
+      lights.scanLight.intensity = Math.max(seedLightBoost, roomLightBoost) * s2LightScale;
+    }
+
+    // 4. Звуковые акценты посадки, щелчка замка, 2-секундного прогрева и трансформации комнаты
+    if (finTimer >= 3.30 && !finTouchdownSfxPlayed) {
+      finTouchdownSfxPlayed = true;
+      sfx?.playDataTransferSound?.(false);
+    }
+    if (finTimer >= 4.05 && !finFoldSfxPlayed) {
+      finFoldSfxPlayed = true;
+      sfx?.playSeedFoldSound?.();
+    }
+    if (_finAnchor.enableRoomBuild && finTimer >= FINANCIAL_FOLD_END_SEC + 0.05 && !finWarmupSfxPlayed) {
+      finWarmupSfxPlayed = true;
+      sfx?.playSeedWarmupSound?.();
+    }
+    if (_finAnchor.enableRoomBuild && finTimer >= FINANCIAL_WARMUP_END_SEC + 0.04 && !finTransformSfxPlayed) {
+      finTransformSfxPlayed = true;
+      sfx?.playRoomTransformSound?.();
+    }
+  }
   // Кадр заставки «Разрыв измерения» (заполняется getLogoPreludeState без аллокаций)
   const _preludeState = {
     progress: 0, darkAlpha: 1, sceneObjectsVisible: true, shouldTriggerAudio: false, audioStartSec: 16,
@@ -289,6 +1012,8 @@ export function createStageRunner({
     contractRig.scanBarMat.opacity = 0;
     contractRig.scanCoreMat.opacity = 0;
     lights.scanLight.intensity = 0;
+    lights.scanLight.distance = 8.5;
+    lights.scanLight.color.setHex(0x38bdf8);
     contractRig.contractPivot.scale.setScalar(1);
     contractRig.pageMat.opacity = 1;
     contractRig.pageMesh.visible = true;
@@ -392,6 +1117,23 @@ export function createStageRunner({
     state.stage = nextStage;
     state.stageTimer = 0;
     state.paused = false;
+
+    if (nextStage === STAGES.LOGO_PRELUDE) {
+      exitFinancialGuarantee();
+      state.guideBoardPhase = GUIDE_BOARD_PHASES.IDLE;
+      state.guideBoardActive = false;
+      guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.IDLE);
+      assistantRig?.leaveGuidePerch?.();
+    } else if (nextStage !== STAGES.INTRO) {
+      exitFinancialGuarantee();
+      if (state.guideBoardActive) {
+        state.guideBoardPhase = GUIDE_BOARD_PHASES.DONE;
+        state.guideBoardActive = false;
+        guideBoardRig?.setPhase?.(GUIDE_BOARD_PHASES.DONE);
+        assistantRig?.leaveGuidePerch?.();
+      }
+    }
+
     resetVisualsForStage(nextStage);
 
     const keepManualOrbit = (
@@ -619,8 +1361,16 @@ export function createStageRunner({
         isMobile,
         irisOverlay,
         polarRelayRig,
-        onIntroComplete: () => hud.syncUI(),
+        onIntroComplete: () => {
+          if (guideBoardRig && state.guideBoardPhase === GUIDE_BOARD_PHASES.IDLE) {
+            startGuideBoardSequence();
+          } else {
+            hud.syncUI();
+          }
+        },
       });
+      updateGuideBoardFlow(dt);
+      updateFinancialGuaranteeFlow(dt, t);
       cubeRig.portalGlowMat.opacity = 0.24 + Math.sin(t * 2.2) * 0.05;
     } else if (state.stage === STAGES.CONTRACT_DROP) {
       const p = Math.min(state.stageTimer / STAGE_DURATIONS.contract_drop, 1);
@@ -1350,6 +2100,54 @@ export function createStageRunner({
       _balanceState
     );
     logoBalanceRig?.updateBalanceRig(_balanceState, aiRig.flagshipPos, t);
+    cubeRig.updateBalanceBar?.(_balanceState.supplierPct, _balanceState.clientPct, _balanceState.scalesReveal);
+    computeRetroTimerState({
+      stage: state.stage,
+      stageTimer: state.stageTimer,
+      pageIndex: state.pageIndex,
+      pageTimer: state.pageTimer,
+      hasPlayedStartupIntro: state.hasPlayedStartupIntro,
+      guideBoardActive: Boolean(state.guideBoardActive || state.financialGuaranteeActive),
+    }, _retroTimerState);
+    retroTimerRig?.update(_retroTimerState, dt, t);
+    guideBoardRig?.update(dt, t);
+    let showGuideReturnPillar = false;
+    if (state.financialGuaranteeActive) {
+      // В режиме «Финансовая гарантия» (enableRoomBuild = true) столб возврата УБРАН:
+      // на 1-м этаже кнопка «ВЕРНУТЬСЯ НАЗАД» вынесена на левую балку выше щита, а на 2-м — в нижнюю панель.
+      // В «Участии юриста» (enableRoomBuild = false) компактный столб возврата сохраняется.
+      const sideReady = !_finAnchor.enableRoomBuild
+        && state.financialGuaranteePhase === FINANCIAL_GUARANTEE_PHASES.SEED_REST;
+      if (sideReady && !state.guideBoardActive) {
+        const rightX = -_finAnchor.fwd90Z;
+        const rightZ = _finAnchor.fwd90X;
+        const fwdToCamX = -_finAnchor.fwd90X;
+        const fwdToCamZ = -_finAnchor.fwd90Z;
+        const locX = 2.35;
+        const locY = 0;
+        const locZ = 1.45;
+        const pScale = isMobile ? 0.44 : 0.52;
+        const pRotOffset = -0.38;
+        _finPillarPlacement.x = _finAnchor.squareX + rightX * locX + fwdToCamX * locZ;
+        _finPillarPlacement.y = _finAnchor.squareY + locY;
+        _finPillarPlacement.z = _finAnchor.squareZ + rightZ * locX + fwdToCamZ * locZ;
+        _finPillarPlacement.rotY = _finAnchor.facingYaw + pRotOffset;
+        _finPillarPlacement.scale = pScale;
+        _finPillarPlacement.compactBack = true;
+        guideReturnPillarRig?.setPlacement?.(_finPillarPlacement);
+        showGuideReturnPillar = true;
+      }
+    } else {
+      guideReturnPillarRig?.resetPlacement?.();
+      showGuideReturnPillar = shouldShowGuideReturnPillar(
+        state.hasPlayedStartupIntro,
+        state.stage,
+        state.stageTimer,
+        STAGE_DURATIONS.intro,
+        Boolean(state.guideBoardActive)
+      );
+    }
+    guideReturnPillarRig?.update(showGuideReturnPillar, dt, t);
     roboMenuRig?.update(dt, t);
     assistantRig?.update(dt, t);
 
@@ -1374,9 +2172,57 @@ export function createStageRunner({
     }
   }
 
+  function setFinancialScenario2Time(sec, freeze = true) {
+    if (!state.financialGuaranteeActive || !_finAnchor.enableRoomBuild) return false;
+    const tSec = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    state.financialScenario1Active = false;
+    state.financialScenario2Active = true;
+    finScenario2Timer = tSec;
+    finScenario2TimeFrozen = Boolean(freeze);
+    finScenario2CamTracking = true;
+    finCamGlideActive = false;
+    finControlsUnlocked = true;
+    computeFinancialScenario2State(finScenario2Timer, true, _finScenario2State);
+    if (_finScenario2State.inCourtroom) {
+      state.financialGuaranteeFloor = 2;
+      finScenario2CutLogged = true;
+    } else {
+      state.financialGuaranteeFloor = 1;
+      finScenario2CutLogged = false;
+    }
+    hud.syncUI();
+    return true;
+  }
+
+  function getFinancialScenario2Snapshot() {
+    return {
+      active: state.financialScenario2Active,
+      timer: finScenario2Timer,
+      floor: state.financialGuaranteeFloor,
+      phase: state.financialGuaranteePhase,
+      guideBoardPhase: state.guideBoardPhase,
+      inLiftShaft: Boolean(_finScenario2State.inLiftShaft),
+      inCourtroom: Boolean(_finScenario2State.inCourtroom),
+      activeShaftTier: _finScenario2State.activeShaftTier || 0,
+      settled: Boolean(_finScenario2State.settled),
+    };
+  }
+
   return {
     enterStage,
     resetVisualsForStage,
     update,
+    startGuideBoardSequence,
+    returnToGuideBoard,
+    closeGuideBoard,
+    openFinancialGuarantee,
+    openLawyerParticipation,
+    triggerFinancialScenario1,
+    triggerFinancialScenario2,
+    setFinancialScenario2Time,
+    getFinancialScenario2Snapshot,
+    setFinancialFloor,
+    exitFinancialGuarantee,
+    syncGuideBoardViewport,
   };
 }

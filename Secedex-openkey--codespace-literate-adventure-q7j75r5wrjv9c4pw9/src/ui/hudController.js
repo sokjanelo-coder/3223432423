@@ -7,9 +7,18 @@ import {
   getRulerStepStates,
   getStorageTelemetry,
   getPageDuration,
+  FINANCIAL_GUARANTEE_PHASES,
 } from '../stages/timelineMath.js';
 
-export function createHudController({ state, onEnterStage, voicePlayer }) {
+export function createHudController({
+  state,
+  onEnterStage,
+  onTriggerFinancialScenario1 = null,
+  onTriggerFinancialScenario2 = null,
+  onSelectFinancialFloor = null,
+  onReturnToGuide = null,
+  voicePlayer,
+}) {
   const rulerStepsEl = document.getElementById('ruler-steps');
   const rulerFillEl = document.getElementById('ruler-track-fill');
   const telemetryBadgeEl = document.getElementById('ruler-telemetry-badge');
@@ -35,6 +44,12 @@ export function createHudController({ state, onEnterStage, voicePlayer }) {
   const perfCallsEl = document.getElementById('perf-calls');
   const perfTrisEl = document.getElementById('perf-tris');
   const perfDprEl = document.getElementById('perf-dpr');
+
+  const fgReturnGuideBtn = document.getElementById('fg-return-guide-btn');
+  const fgScenario1Btn = document.getElementById('fg-scenario1-btn');
+  const fgScenario2Btn = document.getElementById('fg-scenario2-btn');
+  const fgFloor1Btn = document.getElementById('fg-floor1-btn');
+  const fgFloor2Btn = document.getElementById('fg-floor2-btn');
 
   let selectedStepId = null;
 
@@ -137,6 +152,18 @@ export function createHudController({ state, onEnterStage, voicePlayer }) {
 
     pauseBtn.disabled = !(state.stage === STAGES.SCAN);
     pauseBtn.textContent = state.paused ? 'Продолжить скан' : 'Пауза скана';
+
+    const showFinancialDock = Boolean(
+      state.financialGuaranteeActive &&
+      state.financialGuaranteeScenario === 'financial_guarantee' &&
+      state.financialGuaranteePhase === FINANCIAL_GUARANTEE_PHASES.ROOM_READY
+    );
+    document.body.classList.toggle('financial-guarantee-dock-active', showFinancialDock);
+    const activeFloor = state.financialGuaranteeFloor === 2 ? 2 : 1;
+    fgFloor1Btn?.classList.toggle('active', activeFloor === 1);
+    fgFloor2Btn?.classList.toggle('active', activeFloor === 2);
+    fgScenario1Btn?.classList.toggle('active', Boolean(state.financialScenario1Active));
+    fgScenario2Btn?.classList.toggle('active', Boolean(state.financialScenario2Active));
   }
 
   closeDetailBtn.addEventListener('click', () => {
@@ -171,6 +198,26 @@ export function createHudController({ state, onEnterStage, voicePlayer }) {
     if (state.stage !== STAGES.SCAN) return;
     state.paused = !state.paused;
     syncUI();
+  });
+
+  fgReturnGuideBtn?.addEventListener('click', () => {
+    onReturnToGuide?.();
+  });
+
+  fgScenario1Btn?.addEventListener('click', () => {
+    onTriggerFinancialScenario1?.();
+  });
+
+  fgScenario2Btn?.addEventListener('click', () => {
+    onTriggerFinancialScenario2?.();
+  });
+
+  fgFloor1Btn?.addEventListener('click', () => {
+    onSelectFinancialFloor?.(1);
+  });
+
+  fgFloor2Btn?.addEventListener('click', () => {
+    onSelectFinancialFloor?.(2);
   });
 
   document.getElementById('reset-btn').addEventListener('click', () => {

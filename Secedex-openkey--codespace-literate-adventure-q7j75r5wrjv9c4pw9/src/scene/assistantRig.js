@@ -10,7 +10,6 @@ import { configureCrispTexture } from '../core/textures.js';
 import {
   wrapAngleRad,
   shouldShowAssistantCallButton,
-  stepAssistantPositionAroundObstacles,
   computeAssistantStageBehavior,
   computeAssistantFlightPose,
   computeAssistantMixerBarHeight,
@@ -19,13 +18,18 @@ import {
   getCrispCanvasWidth,
   ASSISTANT_CLICK_LOOK_DURATION_SEC,
   ASSISTANT_ACTION_BUTTON_GLANCE_SEC,
+  GUIDE_BOARD_PHASES,
   isAssistantActionStage,
 } from '../stages/timelineMath.js';
 import { AGENT_SPECS, FLAGSHIP_POS, FLAGSHIP_RADIUS, CUBE_HALF } from '../config/constants.js';
+import { STAGE_DURATIONS } from '../config/stages.js';
 import {
+  ASSISTANT_GUIDE_SECTIONS,
   ASSISTANT_SYSTEM_INSTRUCTION_PRESET,
   buildAssistantPhantomGreetingPrompt,
+  buildAssistantResumeDialoguePrompt,
   buildAssistantSystemInstruction,
+  buildGuideButtonReactionPrompt,
   pickRandomArrivalGreeting,
 } from '../config/assistantPreset.js';
 import { createGeminiLiveClient } from '../audio/geminiLiveClient.js';
@@ -726,6 +730,7 @@ export function createAssistantRig({
   cubeRig,
   roboMenuRig = null,
   apiKeyController = null,
+  sessionActionLog = null,
   state,
   voicePlayer,
   sfx,
@@ -1976,7 +1981,10 @@ export function createAssistantRig({
 
     // Органичное неритмичное моргание + рефлекторное моргание при клике пользователя и подтверждении по корпусу
     const ackReflex = bodyAckFlash > 0.45 ? (bodyAckFlash - 0.45) / 0.55 : 0;
-    const openness = computeAssistantBlinkOpenness(t, Math.max(reflexBlinkTimer, ackReflex));
+    const rawOpenness = computeAssistantBlinkOpenness(t, Math.max(reflexBlinkTimer, ackReflex));
+    const openness = mode === 'financial_seed'
+      ? rawOpenness * Math.max(0.05, 1 - finVisorClose * 0.95)
+      : rawOpenness;
 
     // Живое дыхание взгляда и расширение глаз при интересе к действию пользователя
     const breathAmp = Math.sin(t * 2.15) * 1.1;
@@ -2439,6 +2447,67 @@ export function createAssistantRig({
   let lastSyncedMuted = false;
   let hasGreetedLiveThisAppearance = false;
   let liveAutoGreetTriggered = false;
+  let dismissedWithStandby = false;
+  let userDismissedAssistant = false;
+  let hasCompletedInitialGuideGreeting = false;
+  let pendingInitialGuideGreeting = false;
+  let pendingResumeOnArrival = false;
+  let miniPlateController = null;
+  const _miniPlateStateObj = {
+    assistantPresent: false,
+    voiceActive: false,
+    isSpeaking: false,
+    isListening: false,
+    hasPriorDialogue: false,
+    inAnalysisSpace: true,
+  };
+
+  function setMiniPlateController(ctrl) {
+    miniPlateController = ctrl || null;
+  }
+
+  function cancelSpeechSynthesisFallback() {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  function speakFallbackPhrase(text) {
+    const clean = typeof text === 'string' ? text.trim() : '';
+    if (!clean || voicePlayer?.audioState?.muted) return false;
+    if (typeof window === 'undefined' || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== 'function') {
+      return false;
+    }
+    try {
+      cancelSpeechSynthesisFallback();
+      const utter = new window.SpeechSynthesisUtterance(clean);
+      utter.lang = 'ru-RU';
+      utter.rate = 1.02;
+      greetingSpeaking = true;
+      syncVoiceFlags();
+      redrawProjCanvas();
+      utter.onend = () => {
+        greetingSpeaking = false;
+        syncVoiceFlags();
+        redrawProjCanvas();
+      };
+      utter.onerror = () => {
+        greetingSpeaking = false;
+        syncVoiceFlags();
+        redrawProjCanvas();
+      };
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch {
+      greetingSpeaking = false;
+      syncVoiceFlags();
+      return false;
+    }
+  }
 
   function syncVoiceFlags() {
     isSpeaking = greetingSpeaking || liveStatus === 'speaking';
@@ -2455,10 +2524,21 @@ export function createAssistantRig({
 
   const liveClient = createGeminiLiveClient({
     getApiKey: () => apiKeyController?.getApiKey?.() || '',
-    getSystemInstruction: () => buildAssistantSystemInstruction(ASSISTANT_SYSTEM_INSTRUCTION_PRESET, state),
+    getSystemInstruction: (compressedContext) =>
+      buildAssistantSystemInstruction(
+        ASSISTANT_SYSTEM_INSTRUCTION_PRESET,
+        state,
+        compressedContext,
+        sessionActionLog?.getSummary?.() || ''
+      ),
     getMuted: () => Boolean(voicePlayer?.audioState?.muted),
     onSetupComplete: () => {
       hasGreetedLiveThisAppearance = true;
+    },
+    onVoiceDismiss: () => {
+      dismissedWithStandby = true;
+      userDismissedAssistant = true;
+      handleDismissAcrossSpaces({ preserveHistory: true, fromVoice: true });
     },
     onStatusChange: ({ status: nextSt, error: errMsg }) => {
       liveStatus = nextSt;
@@ -2474,22 +2554,30 @@ export function createAssistantRig({
     onError: ({ code, message }) => {
       if (code === 'missing_key') {
         apiKeyController?.openPrompt?.('Вставьте API-ключ Google AI Studio — помощник сразу представится', () => {
-          if (mode === 'hovering' || mode === 'approaching') {
-            startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance });
+          if (mode === 'hovering' || mode === 'approaching' || mode === 'guide_perch' || state.financialGuaranteeActive) {
+            startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance && !dismissedWithStandby, resumeDialogue: dismissedWithStandby });
           }
         });
       } else if (code === 'invalid_key') {
         apiKeyController?.openPrompt?.(message || 'Неверный API-ключ Google AI Studio', () => {
-          if (mode === 'hovering' || mode === 'approaching') {
-            startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance });
+          if (mode === 'hovering' || mode === 'approaching' || mode === 'guide_perch' || state.financialGuaranteeActive) {
+            startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance && !dismissedWithStandby, resumeDialogue: dismissedWithStandby });
           }
         });
       }
     },
   });
 
-  function stopLiveMic() {
-    liveClient.stop();
+  function pushSessionActionContext(formattedLine) {
+    const clean = typeof formattedLine === 'string' ? formattedLine.trim() : '';
+    if (!clean || !liveClient.isActive()) return false;
+    return liveClient.sendSilentContextUpdate(
+      `[ОБНОВЛЕНИЕ ЛОГА СЕССИИ — НЕ ОТВЕЧАЙ САМ, ПРОСТО ЗАПОМНИ КОНТЕКСТ]: Пользователь выполнил действие: ${clean}`
+    );
+  }
+
+  function stopLiveMic({ preserveHistory = true } = {}) {
+    liveClient.stop({ preserveHistory });
     liveStatus = 'idle';
     liveErrorText = '';
     liveMicLevel = 0;
@@ -2499,7 +2587,13 @@ export function createAssistantRig({
     apiKeyController?.setLiveStatus?.({ status: 'idle', error: '' });
   }
 
-  function startLiveMic({ autoGreet = !hasGreetedLiveThisAppearance, optionalMic = false } = {}) {
+  function startLiveMic({
+    autoGreet = !hasGreetedLiveThisAppearance,
+    optionalMic = false,
+    resumeDialogue = false,
+    waitForUser = false,
+    customPrompt = '',
+  } = {}) {
     if (apiKeyController && !apiKeyController.hasApiKey()) {
       liveStatus = 'error';
       liveErrorText = 'Вставьте API-ключ (кнопка 🔑)';
@@ -2507,15 +2601,18 @@ export function createAssistantRig({
       sfx?.playDataTransferSound?.(false);
       redrawProjCanvas();
       apiKeyController.openPrompt('Вставьте API-ключ Google AI Studio для живого голосового диалога', () => {
-        if (mode === 'hovering' || mode === 'approaching') {
-          startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance });
+        if (mode === 'hovering' || mode === 'approaching' || mode === 'guide_perch' || state.financialGuaranteeActive) {
+          startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance && !resumeDialogue, optionalMic, resumeDialogue, waitForUser, customPrompt });
         }
       });
       return;
     }
 
+    dismissedWithStandby = false;
+    userDismissedAssistant = false;
     userFocusTimer = Math.max(userFocusTimer, 10.0);
     voicePlayer?.stopAssistantGreeting?.();
+    cancelSpeechSynthesisFallback();
     greetingSpeaking = false;
     liveErrorText = '';
     sfx?.playDataTransferSound?.(false);
@@ -2527,18 +2624,76 @@ export function createAssistantRig({
       syncPanelMicDock();
     }
 
-    const initialPrompt = autoGreet
-      ? buildAssistantPhantomGreetingPrompt(pickRandomArrivalGreeting(), state)
-      : '';
+    let initialPrompt = '';
+    if (customPrompt) {
+      initialPrompt = customPrompt;
+    } else if (waitForUser || resumeDialogue || liveClient.hasConversationHistory()) {
+      // При возобновлении диалога помощник НЕ начинает говорить сам — тихо слушает и ждёт вопроса/ответа пользователя
+      initialPrompt = '';
+    } else if (autoGreet) {
+      initialPrompt = buildAssistantPhantomGreetingPrompt(pickRandomArrivalGreeting(), state);
+    }
 
-    liveClient.start({ initialPrompt, optionalMic });
+    liveClient.start({ initialPrompt, optionalMic, preserveHistory: true });
     redrawProjCanvas();
+  }
+
+  /**
+   * Отправляет скрытый голосовой промпт в Gemini Live API БЕЗ возврата 3D-корпуса помощника
+   * (используется в Сценариях «Финансовой гарантии» и боковых пространствах).
+   * Если пользователь ранее выключил помощника — кнопки его повторно НЕ включают.
+   */
+  function triggerVoiceOnlyPrompt(promptText) {
+    const clean = typeof promptText === 'string' ? promptText.trim() : '';
+    if (!clean) return false;
+    if (userDismissedAssistant) return false;
+    if (apiKeyController && !apiKeyController.hasApiKey()) {
+      return false;
+    }
+    voicePlayer?.stopAssistantGreeting?.();
+    cancelSpeechSynthesisFallback();
+    greetingSpeaking = false;
+    liveClient.unlockAudio?.();
+    if (liveClient.isActive()) {
+      liveClient.sendTextTurn(clean, { interrupt: true });
+      return true;
+    }
+    liveClient.start({ initialPrompt: clean, optionalMic: true, preserveHistory: true });
+    return true;
+  }
+
+  /**
+   * Реакция голосового помощника на нажатие одной из 3 кнопок Доски-путеводителя.
+   * Если пользователь ранее выключил помощника — кнопки путеводителя его НЕ включают.
+   */
+  function triggerGuideSectionReaction(sectionId) {
+    if (userDismissedAssistant) return false;
+    const section = ASSISTANT_GUIDE_SECTIONS[sectionId] || ASSISTANT_GUIDE_SECTIONS.analysis;
+    const reactionPrompt = buildGuideButtonReactionPrompt(section.id, state);
+    hasGreetedLiveThisAppearance = true;
+    liveAutoGreetTriggered = true;
+    voicePlayer?.stopAssistantGreeting?.();
+    cancelSpeechSynthesisFallback();
+    greetingSpeaking = false;
+
+    if (!apiKeyController || apiKeyController.hasApiKey()) {
+      liveClient.unlockAudio?.();
+      if (liveClient.isActive()) {
+        liveClient.sendTextTurn(reactionPrompt, { interrupt: true });
+      } else {
+        liveClient.start({ initialPrompt: reactionPrompt, optionalMic: true, preserveHistory: true });
+      }
+      redrawProjCanvas();
+      return true;
+    }
+
+    return speakFallbackPhrase(section.fallbackSpeech);
   }
 
   // Подключаем зелёную боковую кнопку микрофона на основной панели к управлению помощником
   roboMenuRig?.setAssistantMicHandler?.(() => {
     if (mode === 'hidden' || mode === 'departing') {
-      summon();
+      summon({ resumeDialogue: liveClient.hasConversationHistory(), fromUser: true });
       return;
     }
     if (mode === 'hovering') {
@@ -2877,11 +3032,178 @@ export function createAssistantRig({
   // =========================================================================
   // 5. УПРАВЛЕНИЕ СОСТОЯНИЯМИ (ПОДЛЁТ, ОБРАТНЫЙ ОТЛЁТ, ФОКУС НА КАМЕРУ, МИКРОФОН)
   // =========================================================================
-  function summon() {
-    if (mode === 'approaching' || mode === 'hovering') return;
-    stopLiveMic();
-    hasGreetedLiveThisAppearance = false;
+  // Состояние автоматического зависания помощника над доской-путеводителем SECUDEX
+  const _guidePerchTarget = { x: 0, y: 3.0, z: 14.0, scale: 0.68 };
+  let guidePerchAnim = 0;
+  let guidePerchGreetTriggered = false;
+  let departDurationSec = 2.6;
+  let finRetractProgress = 0;
+  let finVisorClose = 0;
+  let finThrusterPower = 0;
+
+  function resetBodyMechanicalRig() {
+    bodyPivot.scale.setScalar(MONOLITH_SCALE);
+    crownModuleGroup.position.set(0, 0, 0);
+    crownModuleGroup.scale.setScalar(1);
+    for (let i = 0; i < sidePodGroups.length; i++) {
+      const pod = sidePodGroups[i];
+      pod.group.position.set(pod.basePosX, 0.04, -0.08);
+      pod.group.rotation.set(pod.baseRotX, pod.baseRotY, pod.baseRotZ);
+      pod.group.scale.setScalar(1);
+    }
+  }
+
+  function enterFinancialSeed({ keepVoiceSession = false } = {}) {
+    if (!keepVoiceSession) {
+      stopLiveMic({ preserveHistory: true });
+      hasGreetedLiveThisAppearance = false;
+      liveAutoGreetTriggered = false;
+      voicePlayer?.stopAssistantGreeting?.();
+      cancelSpeechSynthesisFallback();
+      greetingSpeaking = false;
+      syncVoiceFlags();
+    }
+    resetBodyMechanicalRig();
+    finRetractProgress = 0;
+    finVisorClose = 0;
+    finThrusterPower = 0.35;
+    mode = 'financial_seed';
+    flightProgress = 0;
+    projDeploy = 0;
+    userFocusTimer = 0;
+    assistantGroup.visible = true;
+    redrawProjCanvas();
+  }
+
+  function applyFinancialSeedPose(finState) {
+    if (mode !== 'financial_seed' || !finState) return;
+    finRetractProgress = Math.min(1, Math.max(0, finState.retractProgress || 0));
+    finVisorClose = Math.min(1, Math.max(0, finState.visorClose || 0));
+    finThrusterPower = Math.min(1, Math.max(0, finState.thrusterPower || 0));
+    assistantGroup.visible = Boolean(finState.assistantVisible);
+    if (!assistantGroup.visible) return;
+    assistantGroup.position.set(finState.assistantX, finState.assistantY, finState.assistantZ);
+    assistantGroup.scale.setScalar(Math.max(0.01, finState.assistantScale));
+    assistantGroup.rotation.set(finState.assistantRotX || 0, finState.assistantRotY || 0, finState.assistantRotZ || 0);
+  }
+
+  function exitFinancialSeed({ keepVoiceSession = false } = {}) {
+    if (!keepVoiceSession) {
+      stopLiveMic({ preserveHistory: true });
+      voicePlayer?.stopAssistantGreeting?.();
+      cancelSpeechSynthesisFallback();
+      greetingSpeaking = false;
+      syncVoiceFlags();
+    }
+    if (mode !== 'financial_seed') return;
+    resetBodyMechanicalRig();
+    finRetractProgress = 0;
+    finVisorClose = 0;
+    finThrusterPower = 0;
+    mode = 'hidden';
+    _hoverPoseInitialized = false;
+    assistantGroup.visible = false;
+    thrusterFlareMat.opacity = 0;
+  }
+
+  function enterGuidePerch(perchTarget, { resumeDialogue = false, isInitialGuideOpen = false } = {}) {
+    if (perchTarget) {
+      _guidePerchTarget.x = Number.isFinite(perchTarget.x) ? perchTarget.x : _guidePerchTarget.x;
+      _guidePerchTarget.y = Number.isFinite(perchTarget.y) ? perchTarget.y : _guidePerchTarget.y;
+      _guidePerchTarget.z = Number.isFinite(perchTarget.z) ? perchTarget.z : _guidePerchTarget.z;
+      _guidePerchTarget.scale = Number.isFinite(perchTarget.scale) ? perchTarget.scale : _guidePerchTarget.scale;
+    }
+    if (userDismissedAssistant && !resumeDialogue) {
+      return;
+    }
+    if (!resumeDialogue && !isInitialGuideOpen && liveClient.isActive()) {
+      // Возврат на доску при уже активной сессии — плавно переводим корпус без перезапуска приветствия
+      resetBodyMechanicalRig();
+      guidePerchAnim = 0;
+      guidePerchGreetTriggered = true;
+      pendingInitialGuideGreeting = false;
+      pendingResumeOnArrival = false;
+      mode = 'guide_perch';
+      flightProgress = 0;
+      projDeploy = 0;
+      userFocusTimer = 9.0;
+      assistantGroup.visible = true;
+      redrawProjCanvas();
+      return;
+    }
+    stopLiveMic({ preserveHistory: true });
+    resetBodyMechanicalRig();
+    dismissedWithStandby = false;
+    if (resumeDialogue) {
+      userDismissedAssistant = false;
+    }
+    pendingResumeOnArrival = Boolean(resumeDialogue);
+    pendingInitialGuideGreeting = Boolean(isInitialGuideOpen && !hasCompletedInitialGuideGreeting && !resumeDialogue);
+    hasGreetedLiveThisAppearance = !pendingInitialGuideGreeting;
+    liveAutoGreetTriggered = !pendingInitialGuideGreeting;
+    guidePerchAnim = 0;
+    guidePerchGreetTriggered = false;
+    departDurationSec = 1.15;
+    mode = 'guide_perch';
+    flightProgress = 0;
+    projDeploy = 0;
+    userFocusTimer = 9.0;
+    assistantGroup.visible = true;
+    redrawProjCanvas();
+  }
+
+  function updateGuidePerchTarget(perchTarget) {
+    if (!perchTarget) return;
+    if (Number.isFinite(perchTarget.x)) _guidePerchTarget.x = perchTarget.x;
+    if (Number.isFinite(perchTarget.y)) _guidePerchTarget.y = perchTarget.y;
+    if (Number.isFinite(perchTarget.z)) _guidePerchTarget.z = perchTarget.z;
+    if (Number.isFinite(perchTarget.scale)) _guidePerchTarget.scale = perchTarget.scale;
+  }
+
+  function leaveGuidePerch({ preserveHistory = true } = {}) {
+    if (mode !== 'guide_perch') return;
+    departDurationSec = 1.15;
+    dismiss({ preserveHistory });
+  }
+
+  /**
+   * Плавный перелёт помощника с Доски-путеводителя в 1-е пространство Анализа
+   * при нажатии на кнопку «Как работает анализ» — если пользователь ранее выключил
+   * помощника, кнопка его повторно НЕ включает.
+   */
+  function enterAnalysisFromGuide() {
+    if (userDismissedAssistant) return;
+    resetBodyMechanicalRig();
+    dismissedWithStandby = false;
+    pendingResumeOnArrival = false;
+    hasGreetedLiveThisAppearance = true;
+    liveAutoGreetTriggered = true;
+    departDurationSec = 2.6;
+    mode = 'approaching';
+    flightProgress = 0.45;
+    projDeploy = 0;
+    userFocusTimer = 9.0;
+    assistantGroup.visible = true;
+    triggerGuideSectionReaction('analysis');
+    redrawProjCanvas(true);
+  }
+
+  function summon({ resumeDialogue = false, fromUser = true } = {}) {
+    if (fromUser) {
+      userDismissedAssistant = false;
+    }
+    if (mode === 'approaching' || mode === 'hovering') {
+      if (resumeDialogue && !liveClient.isActive()) {
+        startLiveMic({ resumeDialogue: true, waitForUser: true, optionalMic: false });
+      }
+      return;
+    }
+    stopLiveMic({ preserveHistory: true });
+    dismissedWithStandby = false;
+    pendingResumeOnArrival = Boolean(resumeDialogue || liveClient.hasConversationHistory());
+    hasGreetedLiveThisAppearance = pendingResumeOnArrival;
     liveAutoGreetTriggered = false;
+    departDurationSec = 2.6;
     // Разблокируем WebAudio прямо в пользовательском клике вызова помощника
     liveClient.unlockAudio?.();
     mode = 'approaching';
@@ -2893,15 +3215,24 @@ export function createAssistantRig({
     redrawProjCanvas(true);
   }
 
-  function dismiss() {
+  function dismiss({ preserveHistory = true, byUser = false } = {}) {
+    if (byUser) {
+      userDismissedAssistant = true;
+      dismissedWithStandby = true;
+    }
     if (mode === 'hidden' || mode === 'departing') return;
-    stopLiveMic();
+    const fromGuide = mode === 'guide_perch';
+    liveClient.disableMicrophoneInput?.();
+    stopLiveMic({ preserveHistory });
+    pendingResumeOnArrival = false;
     hasGreetedLiveThisAppearance = false;
     liveAutoGreetTriggered = false;
     voicePlayer?.stopAssistantGreeting?.();
+    cancelSpeechSynthesisFallback();
     greetingSpeaking = false;
     syncVoiceFlags();
     userFocusTimer = 0;
+    departDurationSec = fromGuide ? 1.15 : 2.6;
     mode = 'departing';
     // Фиксируем текущую позу как точку старта обратного перспективного полёта
     _departOriginPose.x = assistantGroup.position.x;
@@ -2914,14 +3245,74 @@ export function createAssistantRig({
     redrawProjCanvas();
   }
 
+  /**
+   * Универсальный уход / выключение микрофона по голосовой команде («уходи / выключись / не говори»)
+   * или клику на круглую мини-пластину:
+   * - в 1-м пространстве анализа помощник улетает в космос;
+   * - в других пространствах (путеводитель, финансовая гарантия, юрист) сворачивает активность
+   *   в круглую мини-проекцию вызова для обратного продолжения диалога.
+   */
+  function handleDismissAcrossSpaces({ preserveHistory = true } = {}) {
+    dismissedWithStandby = true;
+    userDismissedAssistant = true;
+    liveClient.disableMicrophoneInput?.();
+    stopLiveMic({ preserveHistory });
+    voicePlayer?.stopAssistantGreeting?.();
+    cancelSpeechSynthesisFallback();
+    greetingSpeaking = false;
+    syncVoiceFlags();
+
+    if (mode === 'hovering' || mode === 'approaching') {
+      dismiss({ preserveHistory, byUser: true });
+    } else if (mode === 'guide_perch') {
+      leaveGuidePerch({ preserveHistory });
+    } else {
+      redrawProjCanvas();
+    }
+  }
+
+  /**
+   * Переключатель для летающей круглой мини-пластины:
+   * если помощник / голос активен — отправляет в отлёт и гасит микрофон;
+   * если свёрнут — возвращает помощника и включает микрофон в тихом режиме ожидания ответа пользователя.
+   */
+  function toggleFromMiniPlate() {
+    const inSideScene = Boolean(state?.financialGuaranteeActive);
+    const onGuide = Boolean(state?.guideBoardActive);
+    const voiceEngaged = liveClient.isActive() || greetingSpeaking;
+    const isEngaged = onGuide
+      ? (mode === 'guide_perch' || voiceEngaged)
+      : (inSideScene
+        ? voiceEngaged
+        : (mode === 'approaching' || mode === 'hovering' || voiceEngaged));
+
+    if (isEngaged) {
+      handleDismissAcrossSpaces({ preserveHistory: true });
+      return;
+    }
+
+    dismissedWithStandby = false;
+    userDismissedAssistant = false;
+    liveClient.unlockAudio?.();
+    if (onGuide) {
+      enterGuidePerch(null, { resumeDialogue: true });
+    } else if (inSideScene) {
+      startLiveMic({ resumeDialogue: true, waitForUser: true, optionalMic: false });
+    } else {
+      summon({ resumeDialogue: true, fromUser: true });
+    }
+  }
+
   function toggleMicrophone() {
     if (mode !== 'hovering') return;
     if (liveClient.isActive()) {
+      userDismissedAssistant = true;
       stopLiveMic();
       sfx?.playDataTransferSound?.(false);
       redrawProjCanvas();
     } else {
-      startLiveMic();
+      userDismissedAssistant = false;
+      startLiveMic({ resumeDialogue: liveClient.hasConversationHistory(), waitForUser: liveClient.hasConversationHistory() });
     }
   }
 
@@ -2949,27 +3340,58 @@ export function createAssistantRig({
     }
   }
 
-  function triggerGreetingSpeech() {
+  function triggerGreetingSpeech({ silentNoKeyModal = false } = {}) {
     if (liveClient.isActive()) return;
+    const resumeFlag = pendingResumeOnArrival;
+    pendingResumeOnArrival = false;
 
-    // Если API-ключ уже задан — помощник сразу при появлении в пространстве обращается
-    // к пользователю через Gemini Voice Live API со скрытым фантомным промптом и случайной
-    // фразой из 10 вариантов о прибытии из другой галактики
+    // При возобновлении диалога помощник тихо открывает микрофон и ждёт ответа пользователя (не начинает говорить сам)
     if (!apiKeyController || apiKeyController.hasApiKey()) {
-      startLiveMic({ autoGreet: true, optionalMic: true });
+      startLiveMic({
+        autoGreet: !resumeFlag,
+        optionalMic: !resumeFlag,
+        resumeDialogue: resumeFlag,
+        waitForUser: resumeFlag,
+      });
       return;
     }
 
-    // Если ключ ещё не вставлен — открываем окно ввода ключа с автозапуском фантомного
-    // приветствия сразу после сохранения ключа, и параллельно воспроизводим локальный сигнал
-    apiKeyController.openPrompt(
-      'Вставьте API-ключ Google AI Studio — помощник сразу представится голосом',
-      () => {
-        if (mode === 'hovering' || mode === 'approaching') {
-          startLiveMic({ autoGreet: !hasGreetedLiveThisAppearance, optionalMic: true });
-        }
+    // Если это возврат в диалог без ключа — не проигрываем приветствие заново
+    if (resumeFlag) {
+      if (!silentNoKeyModal) {
+        apiKeyController.openPrompt(
+          'Вставьте API-ключ Google AI Studio для продолжения голосового диалога',
+          () => {
+            if (mode === 'hovering' || mode === 'approaching' || mode === 'guide_perch') {
+              startLiveMic({
+                autoGreet: false,
+                optionalMic: false,
+                resumeDialogue: true,
+                waitForUser: true,
+              });
+            }
+          }
+        );
       }
-    );
+      return;
+    }
+
+    // Если ключ ещё не вставлен — при ручном вызове открываем окно ввода ключа,
+    // а при авто-появлении над доской не перекрываем путеводитель модальным окном
+    if (!silentNoKeyModal) {
+      apiKeyController.openPrompt(
+        'Вставьте API-ключ Google AI Studio — помощник сразу представится голосом',
+        () => {
+          if (mode === 'hovering' || mode === 'approaching' || mode === 'guide_perch') {
+            startLiveMic({
+              autoGreet: !hasGreetedLiveThisAppearance && !resumeFlag,
+              optionalMic: !resumeFlag,
+              resumeDialogue: resumeFlag,
+            });
+          }
+        }
+      );
+    }
 
     greetingSpeaking = true;
     syncVoiceFlags();
@@ -3252,9 +3674,9 @@ export function createAssistantRig({
       const moved = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
       const upHit = pickAssistantTarget(ev);
       if (moved < 14 && upHit === pointerDownId) {
-        if (pointerDownId === 'assistant-call') summon();
+        if (pointerDownId === 'assistant-call') summon({ resumeDialogue: liveClient.hasConversationHistory(), fromUser: true });
         else if (pointerDownId === 'assistant-mic') toggleMicrophone();
-        else if (pointerDownId === 'assistant-close') dismiss();
+        else if (pointerDownId === 'assistant-close') dismiss({ preserveHistory: true, byUser: true });
         else if (pointerDownId === 'assistant-body') focusCamera();
       }
     }
@@ -3408,7 +3830,9 @@ export function createAssistantRig({
     const callAllowed = shouldShowAssistantCallButton(
       state.hasPlayedStartupIntro,
       state.stage,
-      state.stageTimer
+      state.stageTimer,
+      STAGE_DURATIONS.intro,
+      Boolean(state.guideBoardActive || state.financialGuaranteeActive)
     );
 
     const currentMuted = Boolean(voicePlayer?.audioState?.muted);
@@ -3417,12 +3841,23 @@ export function createAssistantRig({
       liveClient.setMuted(currentMuted);
     }
 
-    const hideAll = !callAllowed && state.stage !== 'contract_brief';
+    const closingGuideToPlatform =
+      state.guideBoardPhase === GUIDE_BOARD_PHASES.CLOSING && (mode === 'approaching' || mode === 'hovering');
+    const hideAll =
+      !callAllowed &&
+      state.stage !== 'contract_brief' &&
+      mode !== 'guide_perch' &&
+      mode !== 'financial_seed' &&
+      !closingGuideToPlatform &&
+      !(mode === 'departing' && state.guideBoardActive);
     if (hideAll && mode !== 'hidden') {
-      stopLiveMic();
+      if (!state.financialGuaranteeActive && !state.guideBoardActive) {
+        stopLiveMic({ preserveHistory: true });
+      }
       hasGreetedLiveThisAppearance = false;
       liveAutoGreetTriggered = false;
       voicePlayer?.stopAssistantGreeting?.();
+      cancelSpeechSynthesisFallback();
       greetingSpeaking = false;
       syncVoiceFlags();
       userFocusTimer = 0;
@@ -3545,11 +3980,10 @@ export function createAssistantRig({
         _curHoverRotY = _stageTarget.rotY;
         _hoverPoseInitialized = true;
       } else {
-        // Плавный облёт препятствий SECUDEX (никогда не проходит сквозь текстуры) + живой поворот к камере/действию/курсору
-        const posAlpha = 1 - Math.exp(-(isListening ? 2.8 : 2.2) * dt);
+        // Стационарная базовая точка без перелётов за камерой: мягкая фиксация на месте и живой поворот головы/взгляда
         const rotSpeed = hoverTurnToCam ? 5.6 : (pointerGazeIsClick ? 5.8 : (pointerGazeWeight > 0.1 ? 4.8 : 3.6));
         const rotAlpha = 1 - Math.exp(-rotSpeed * dt);
-        stepAssistantPositionAroundObstacles(_curHoverPos, _stageTarget, posAlpha, _curHoverPos);
+        _curHoverPos.set(_stageTarget.x, _stageTarget.y, _stageTarget.z);
         _curHoverRotX += (_stageTarget.rotX - _curHoverRotX) * rotAlpha;
         _curHoverRotY = wrapAngleRad(_curHoverRotY + wrapAngleRad(_stageTarget.rotY - _curHoverRotY) * rotAlpha);
       }
@@ -3557,7 +3991,7 @@ export function createAssistantRig({
       const targetTiltZ = Number.isFinite(_stageTarget.headTiltZ) ? _stageTarget.headTiltZ : 0;
       smoothHeadTiltZ += (targetTiltZ - smoothHeadTiltZ) * (1 - Math.exp(-6.5 * dt));
 
-      // Весомое невесомое парение (медленное, монолитное 6-DOF дыхание в нулевой гравитации)
+      // Мягкая стационарная анимация невесомого парения на своей точке (0 аллокаций)
       const hoverY = Math.sin(t * 1.45) * 0.10 + Math.sin(t * 0.72 + 0.8) * 0.035;
       const hoverX = Math.cos(t * 0.92) * 0.04;
       const hoverZ = Math.sin(t * 1.05 + 1.1) * 0.038;
@@ -3571,11 +4005,61 @@ export function createAssistantRig({
       );
       thrusterFlareMat.opacity = 0.20 + 0.08 * Math.sin(t * 3.2);
       thrusterFlare.scale.setScalar(0.50);
+    } else if (mode === 'guide_perch') {
+      // Помощник автоматически занимает место чуть выше доски-путеводителя, слегка нависая сверху,
+      // и запускает скрытый фантомный промпт приветствия
+      guidePerchAnim = Math.min(1, guidePerchAnim + dt / 0.85);
+      const ge = guidePerchAnim * guidePerchAnim * (3 - 2 * guidePerchAnim);
+      const inv = 1 - ge;
+      const hoverY = Math.sin(t * 1.45) * 0.042 * ge;
+      const hoverX = Math.cos(t * 0.92) * 0.018 * ge;
+
+      const px = _guidePerchTarget.x + hoverX;
+      const py = _guidePerchTarget.y + 1.25 * inv + hoverY;
+      const pz = _guidePerchTarget.z - 1.45 * inv;
+      const sc = _guidePerchTarget.scale * (0.42 + 0.58 * ge);
+
+      assistantGroup.visible = true;
+      assistantGroup.position.set(px, py, pz);
+      assistantGroup.scale.setScalar(sc);
+
+      const camX = camera?.position?.x ?? 0;
+      const camY = camera?.position?.y ?? 0.35;
+      const camZ = camera?.position?.z ?? 22.2;
+      const dx = camX - px;
+      const dy = (camY - 0.12) - py;
+      const dz = camZ - pz;
+      const horiz = Math.max(0.001, Math.hypot(dx, dz));
+      const rotY = Math.atan2(dx, dz);
+      const rotX = Math.min(0.42, Math.max(-0.42, -Math.atan2(dy, horiz) + 0.06));
+      assistantGroup.rotation.set(
+        rotX + Math.sin(t * 0.95) * 0.015,
+        rotY + Math.sin(t * 0.68) * 0.018,
+        Math.cos(t * 0.82) * 0.010
+      );
+      thrusterFlareMat.opacity = 0.22 + 0.45 * Math.sin(ge * Math.PI);
+      thrusterFlare.scale.setScalar(0.45 + 0.35 * inv);
+
+      if (guidePerchAnim >= 0.72 && !guidePerchGreetTriggered) {
+        guidePerchGreetTriggered = true;
+        liveAutoGreetTriggered = true;
+        if (pendingInitialGuideGreeting) {
+          pendingInitialGuideGreeting = false;
+          hasCompletedInitialGuideGreeting = true;
+          triggerGreetingSpeech({ silentNoKeyModal: true });
+        } else if (pendingResumeOnArrival) {
+          triggerGreetingSpeech({ silentNoKeyModal: false });
+        }
+      }
+    } else if (mode === 'financial_seed') {
+      // Поза, позиция и масштаб обновляются из stageRunner через applyFinancialSeedPose()
+      thrusterFlareMat.opacity = finThrusterPower * 0.85;
+      thrusterFlare.scale.setScalar(0.45 + finThrusterPower * 0.65);
     } else if (mode === 'departing') {
-      // Сначала сворачиваем нижнюю проекцию, затем выполняем естественный обратный перспективный отлёт в космос (2.6 с)
+      // Сначала сворачиваем нижнюю проекцию, затем выполняем естественный обратный перспективный отлёт в космос
       projDeploy = Math.max(0, projDeploy - dt * 4.2);
       if (projDeploy <= 0.05) {
-        flightProgress = Math.min(1, flightProgress + dt / 2.6);
+        flightProgress = Math.min(1, flightProgress + dt / Math.max(0.5, departDurationSec));
       }
       computeAssistantFlightPose(flightProgress, isMobile, _flightPose, _departOriginPose, 'depart', camera?.position);
       assistantGroup.position.set(_flightPose.x, _flightPose.y, _flightPose.z);
@@ -3593,7 +4077,28 @@ export function createAssistantRig({
       }
     }
 
-    if (!assistantGroup.visible) return;
+    // Обновляем летающую круглую мини-пластину во всех пространствах (0 аллокаций)
+    if (miniPlateController) {
+      const inAnalysis = !state.guideBoardActive && !state.financialGuaranteeActive;
+      const voiceNow = liveClient.isActive() || greetingSpeaking;
+      _miniPlateStateObj.inAnalysisSpace = inAnalysis;
+      _miniPlateStateObj.voiceActive = voiceNow;
+      _miniPlateStateObj.isSpeaking = isSpeaking;
+      _miniPlateStateObj.isListening = isListening;
+      _miniPlateStateObj.assistantPresent = inAnalysis
+        ? (mode === 'approaching' || mode === 'hovering')
+        : (state.guideBoardActive ? mode === 'guide_perch' : voiceNow);
+      _miniPlateStateObj.hasPriorDialogue = dismissedWithStandby || liveClient.hasConversationHistory();
+      miniPlateController.syncState(_miniPlateStateObj);
+    }
+
+    if (!assistantGroup.visible) {
+      // Поддерживаем плавное затухание уровня речи даже когда 3D-корпус скрыт в техно-комнате
+      const idleLevels = liveClient.sampleLevels();
+      liveMicLevel = idleLevels.inputLevel;
+      liveSpeakLevel = idleLevels.outputLevel;
+      return;
+    }
 
     // 3) Живая вестибуло-окулярная динамика взгляда: глаза мгновенно переводятся на курсор/клик, опережая поворот головы
     idleSaccadeTimer -= dt;
@@ -3648,19 +4153,43 @@ export function createAssistantRig({
     listenEnergy += (targetListen - listenEnergy) * (1 - Math.exp(-8.5 * dt));
 
     // Модульная микро-артикуляция: боковые щиты SECUDEX остаются строго прижаты к бокам (rotation.y = ±90°),
-    // лишь слегка «дышат» на гидравлических штифтах вбок при речи/слушании; верхний гребень так же мягко дышит.
-    const podActivity = Math.max(speakEnergy * 0.65, listenEnergy, bodyAckFlash * 0.8, curiosityPulse * 0.82);
-    const modBreath = Math.sin(t * 1.9);
-    for (let i = 0; i < sidePodGroups.length; i++) {
-      const pod = sidePodGroups[i];
-      const breathe = Math.sin(t * 1.9 + i * 0.35);
-      pod.group.position.x = pod.basePosX + pod.sideSign * (breathe * 0.008 + podActivity * 0.020);
-      pod.group.rotation.x = pod.baseRotX + breathe * 0.012;
-      pod.group.rotation.y = pod.baseRotY;
-      pod.group.rotation.z = pod.baseRotZ;
+    // лишь слегка «дышат» на гидравлических штифтах вбок при речи/слушании; в режиме financial_seed
+    // модули механически втягиваются в корпус при складывании в капсульное металлическое зерно.
+    if (mode === 'financial_seed') {
+      const r = finRetractProgress;
+      for (let i = 0; i < sidePodGroups.length; i++) {
+        const pod = sidePodGroups[i];
+        pod.group.position.x = pod.basePosX * (1 - 0.58 * r);
+        pod.group.rotation.x = pod.baseRotX;
+        pod.group.rotation.y = pod.baseRotY;
+        pod.group.rotation.z = pod.baseRotZ;
+        pod.group.scale.setScalar(Math.max(0.08, 1 - 0.56 * r));
+      }
+      crownModuleGroup.position.y = -0.38 * r;
+      crownModuleGroup.position.z = -0.06 * r;
+      crownModuleGroup.scale.setScalar(Math.max(0.12, 1 - 0.45 * r));
+      bodyPivot.scale.set(
+        MONOLITH_SCALE * (1 + 0.18 * r),
+        MONOLITH_SCALE * (1 - 0.28 * r),
+        MONOLITH_SCALE * (1 - 0.28 * r)
+      );
+    } else {
+      const podActivity = Math.max(speakEnergy * 0.65, listenEnergy, bodyAckFlash * 0.8, curiosityPulse * 0.82);
+      const modBreath = Math.sin(t * 1.9);
+      for (let i = 0; i < sidePodGroups.length; i++) {
+        const pod = sidePodGroups[i];
+        const breathe = Math.sin(t * 1.9 + i * 0.35);
+        pod.group.position.x = pod.basePosX + pod.sideSign * (breathe * 0.008 + podActivity * 0.020);
+        pod.group.rotation.x = pod.baseRotX + breathe * 0.012;
+        pod.group.rotation.y = pod.baseRotY;
+        pod.group.rotation.z = pod.baseRotZ;
+        pod.group.scale.setScalar(1);
+      }
+      crownModuleGroup.position.y = modBreath * 0.005 + podActivity * 0.018;
+      crownModuleGroup.position.z = podActivity * 0.010;
+      crownModuleGroup.scale.setScalar(1);
+      bodyPivot.scale.setScalar(MONOLITH_SCALE);
     }
-    crownModuleGroup.position.y = modBreath * 0.005 + podActivity * 0.018;
-    crownModuleGroup.position.z = podActivity * 0.010;
 
     // Раскрытие ровной нижней проекции с кнопкой микрофона (в самом финале торможения)
     const targetProj = (mode === 'hovering' || (mode === 'approaching' && flightProgress > 0.88)) ? 1 : 0;
@@ -3725,8 +4254,22 @@ export function createAssistantRig({
     assistantGroup,
     callGroup,
     dockTransferGroup,
+    setMiniPlateController,
     summon,
     dismiss,
+    enterGuidePerch,
+    updateGuidePerchTarget,
+    leaveGuidePerch,
+    enterAnalysisFromGuide,
+    enterFinancialSeed,
+    applyFinancialSeedPose,
+    exitFinancialSeed,
+    triggerVoiceOnlyPrompt,
+    triggerGuideSectionReaction,
+    pushSessionActionContext,
+    isUserDismissed: () => userDismissedAssistant,
+    toggleFromMiniPlate,
+    handleDismissAcrossSpaces,
     toggleMicrophone,
     focusCamera,
     onStageEnter,

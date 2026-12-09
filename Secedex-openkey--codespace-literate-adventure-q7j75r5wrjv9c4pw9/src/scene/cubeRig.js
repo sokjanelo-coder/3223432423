@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CUBE_SIZE, CUBE_HALF } from '../config/constants.js';
 import {
   configureCrispTexture,
+  configureDynamicTexture,
   createPbrOrmTexture,
   heightFloatFieldToNormalTex,
   sampleTileableSimplex2D,
@@ -1343,6 +1344,185 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
   }
   drawProjectionTowerDisplay('ОЖИДАНИЕ', false);
 
+  // -------------------------------------------------------------------------
+  // Крупная оптимизированная полоса «БАЛАНС ДОГОВОРА» на передней верхней балке куба
+  // (кожух вливается в staticRoot = 0 лишних draw calls; 1 динамический экран 1024x200 без mipmap-перегенерации)
+  // -------------------------------------------------------------------------
+  const balBarW = 3.56;
+  const balBarH = 0.68;
+  const balCenterY = half - 0.02;
+  const balBezelZ = half + 0.275;
+  const balSurfaceZ = balBezelZ + 0.05 + 0.012;
+
+  const balBezel = new THREE.Mesh(
+    createChamferedBoxGeometry(balBarW + 0.14, balBarH + 0.12, 0.10, { corner: 0.06, edge: 0.02 }),
+    cyberArmorMat
+  );
+  balBezel.userData.vColor = 0x16223d;
+  balBezel.position.set(0, balCenterY, balBezelZ);
+  const balTopHood = new THREE.Mesh(
+    createChamferedBoxGeometry(balBarW + 0.18, 0.058, 0.16, { corner: 0.045, edge: 0.014 }),
+    cyberChromeMat
+  );
+  balTopHood.position.set(0, balCenterY + balBarH * 0.5 + 0.05, balBezelZ + 0.024);
+  const balBotSill = new THREE.Mesh(
+    createChamferedBoxGeometry(balBarW + 0.16, 0.046, 0.14, { corner: 0.04, edge: 0.012 }),
+    cyberChromeMat
+  );
+  balBotSill.position.set(0, balCenterY - balBarH * 0.5 - 0.044, balBezelZ + 0.018);
+  staticRoot.add(balBezel, balTopHood, balBotSill);
+
+  const balanceBarCanvas = document.createElement('canvas');
+  balanceBarCanvas.width = 1024;
+  balanceBarCanvas.height = 200;
+  const balanceBarCtx = balanceBarCanvas.getContext('2d');
+  const balanceBarTex = new THREE.CanvasTexture(balanceBarCanvas);
+  configureDynamicTexture(balanceBarTex, maxAnisotropy, true);
+
+  const balanceBarGeo = new THREE.PlaneGeometry(balBarW, balBarH);
+  balanceBarGeo.translate(0, balCenterY, balSurfaceZ);
+  const balanceBarMat = new THREE.MeshBasicMaterial({
+    map: balanceBarTex,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const balanceBarMesh = new THREE.Mesh(balanceBarGeo, balanceBarMat);
+  balanceBarMesh.name = 'CubeBeamBalanceBar';
+  balanceBarMesh.visible = false;
+  cubeGroup.add(balanceBarMesh);
+
+  let lastBalanceSupPct = -1;
+  let lastBalanceCliPct = -1;
+  let lastBalanceReveal = -1;
+
+  function drawBalanceBar(supplierPct = 50, clientPct = null) {
+    const sup = Math.min(100, Math.max(0, Math.round(Number.isFinite(supplierPct) ? supplierPct : 50)));
+    const cli = clientPct === null || clientPct === undefined
+      ? 100 - sup
+      : Math.min(100, Math.max(0, Math.round(Number.isFinite(clientPct) ? clientPct : 100 - sup)));
+    if (sup === lastBalanceSupPct && cli === lastBalanceCliPct) return false;
+    lastBalanceSupPct = sup;
+    lastBalanceCliPct = cli;
+
+    const w = 1024;
+    const h = 200;
+    const ctx = balanceBarCtx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // Гранёная подложка табло
+    const cut = 20;
+    ctx.beginPath();
+    ctx.moveTo(6 + cut, 6);
+    ctx.lineTo(w - 6 - cut, 6);
+    ctx.lineTo(w - 6, 6 + cut);
+    ctx.lineTo(w - 6, h - 6 - cut);
+    ctx.lineTo(w - 6 - cut, h - 6);
+    ctx.lineTo(6 + cut, h - 6);
+    ctx.lineTo(6, h - 6 - cut);
+    ctx.lineTo(6, 6 + cut);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(4, 9, 22, 0.97)';
+    ctx.fill();
+    ctx.strokeStyle = sup > 50 ? '#ef4444' : '#22c55e';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    // Тонкие технологические линии сканирования
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+    for (let sy = 18; sy < h - 18; sy += 12) ctx.fillRect(22, sy, w - 44, 1.5);
+
+    // Верхняя строка: Поставщик % | БАЛАНС ДОГОВОРА | Клиент %
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(2, 6, 18, 0.95)';
+
+    ctx.textAlign = 'left';
+    ctx.font = '900 32px monospace';
+    ctx.fillStyle = '#f87171';
+    ctx.strokeText(`ПОСТАВЩИК ${sup}%`, 34, 42);
+    ctx.fillText(`ПОСТАВЩИК ${sup}%`, 34, 42);
+
+    ctx.textAlign = 'center';
+    ctx.font = '900 36px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeText('БАЛАНС ДОГОВОРА', w * 0.5, 42);
+    ctx.fillText('БАЛАНС ДОГОВОРА', w * 0.5, 42);
+
+    ctx.textAlign = 'right';
+    ctx.font = '900 32px monospace';
+    ctx.fillStyle = '#4ade80';
+    ctx.strokeText(`КЛИЕНТ ${cli}%`, w - 34, 42);
+    ctx.fillText(`КЛИЕНТ ${cli}%`, w - 34, 42);
+
+    // Крупная высококонтрастная шкала перевеса сторон: красная и зелёная полоски
+    const bx = 34;
+    const by = 74;
+    const bw = w - 68;
+    const bh = 46;
+    const supW = Math.round(bw * (sup / 100));
+
+    const supGrad = ctx.createLinearGradient(bx, by, bx + Math.max(1, supW), by);
+    supGrad.addColorStop(0, '#b91c1c');
+    supGrad.addColorStop(0.55, '#ef4444');
+    supGrad.addColorStop(1, '#f87171');
+    ctx.fillStyle = supGrad;
+    ctx.fillRect(bx, by, supW, bh);
+
+    const cliGrad = ctx.createLinearGradient(bx + supW, by, bx + bw, by);
+    cliGrad.addColorStop(0, '#4ade80');
+    cliGrad.addColorStop(0.45, '#22c55e');
+    cliGrad.addColorStop(1, '#15803d');
+    ctx.fillStyle = cliGrad;
+    ctx.fillRect(bx + supW, by, bw - supW, bh);
+
+    // Лёгкий верхний глянцевый блик поверх полосок
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fillRect(bx, by, bw, 10);
+
+    // Мерная насечка 50% и яркий разделитель границы перевеса
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.fillRect(bx + bw * 0.5 - 1.5, by - 5, 3, bh + 10);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(bx + supW - 2.5, by - 3, 5, bh + 6);
+
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 3.5;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    // Нижняя строка статуса баланса
+    ctx.textAlign = 'center';
+    ctx.font = '900 32px "Segoe UI", Arial, sans-serif';
+    const statusText = sup > 50
+      ? `ПЕРЕВЕС К ПОСТАВЩИКУ (${sup}% / ${cli}%)`
+      : 'РАВНОВЕСИЕ СТОРОН (50% / 50%)';
+    ctx.fillStyle = sup > 50 ? '#fca5a5' : '#86efac';
+    ctx.strokeText(statusText, w * 0.5, 160);
+    ctx.fillText(statusText, w * 0.5, 160);
+
+    ctx.restore();
+    balanceBarTex.needsUpdate = true;
+    return true;
+  }
+
+  function updateBalanceBar(supplierPct = 50, clientPct = null, scalesReveal = 1) {
+    // Полоса баланса появляется строго после выхода кибер-весов (scalesReveal > 0.65)
+    const rawRev = Number.isFinite(scalesReveal) ? scalesReveal : 0;
+    const barRev = rawRev <= 0.65 ? 0 : Math.min(1, (rawRev - 0.65) / 0.35);
+    const smoothRev = barRev * barRev * (3 - 2 * barRev);
+    if (smoothRev !== lastBalanceReveal) {
+      lastBalanceReveal = smoothRev;
+      balanceBarMesh.visible = smoothRev > 0.01;
+      balanceBarMat.opacity = smoothRev;
+    }
+    return drawBalanceBar(supplierPct, clientPct);
+  }
+  drawBalanceBar(50, 50);
+
   // Финальное объединение всей статической геометрии куба по материалам (6 draw calls вместо ~600!)
   // с немедленным освобождением временных исходных буферов для экономии GPU/RAM памяти
   staticRoot.updateMatrixWorld(true);
@@ -1536,6 +1716,9 @@ export function createCubeRig(scene, maxAnisotropy, metalTex, metalNormalTex, fr
     updateStorageDisplay,
     drawStorageTelemetry,
     drawProjectionTowerDisplay,
+    updateBalanceBar,
+    balanceBarMesh,
+    balanceBarTex,
     updateBufferZones,
     rightCamLens,
     rightCamLensMat,
